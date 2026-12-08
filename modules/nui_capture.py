@@ -1,28 +1,3 @@
-"""Read GTA World chat straight out of the running FiveM client.
-
-FiveM does not save the chat anywhere. It lives in the game's local NUI page -
-a small Chromium view - and is discarded when the frame is redrawn. Chromium
-exposes a local debugging endpoint, though, so we can ask that page what it is
-currently showing.
-
-What this does, once every half second:
-
-  1. GET http://127.0.0.1:13172/json  -> find the "nui://game/ui/root.html"
-     target and take its webSocketDebuggerUrl.
-  2. Open that WebSocket.
-  3. Page.getFrameTree      -> walk it for the GTAW HUD frame.
-  4. Page.createIsolatedWorld -> a private JS sandbox in that frame, so we can
-     never collide with the HUD's own scripts.
-  5. Runtime.evaluate      -> read the visible ".chat__messages > li" lines.
-
-Everything is localhost-only and read-only. We never write to the game, never
-touch its memory, and never send a single keystroke into it.
-
-Limits worth knowing: we only see what is currently ON SCREEN, so if chat floods
-faster than the poll interval and lines scroll out of the box, those lines are
-gone. And the selector below is GTA World's HUD markup - if they change it, this
-stops finding lines and the app falls back to the Chat Log Assistant's file.
-"""
 
 from __future__ import annotations
 
@@ -35,7 +10,7 @@ import time
 
 try:
     from modules import app_paths
-except Exception:  # pragma: no cover - only when imported oddly
+except Exception:
     app_paths = None
 
 DEVTOOLS_HOST = "127.0.0.1"
@@ -48,8 +23,6 @@ POLL_INTERVAL = 0.5
 IDLE_INTERVAL = 2.0
 OUTPUT_FILENAME = "live-session.txt"
 
-# Reads every visible chat line, and digs the timestamp out of whichever
-# attribute or ::before pseudo-element the HUD happens to keep it in.
 CHAT_JS = (
     r"JSON.stringify(Array.from(document.querySelectorAll('.chat__messages > li'), el => {"
     r" const text = (el.innerText || '').replace(/\s+/g, ' ').trim();"
@@ -73,16 +46,11 @@ CHAT_JS = (
 
 
 class CaptureError(Exception):
-    """The game, the debug port or the HUD was not available."""
+    pass
 
-
-# --------------------------------------------------------------------------- #
-#  pure helpers - all of this is unit tested without a game or a socket
-# --------------------------------------------------------------------------- #
 
 def devtools_port_open(host: str = DEVTOOLS_HOST, port: int = DEVTOOLS_PORT,
                        timeout: float = 0.25) -> bool:
-    """Cheap 'is FiveM up?' check - no process enumeration needed."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
@@ -97,17 +65,11 @@ def devtools_port_open(host: str = DEVTOOLS_HOST, port: int = DEVTOOLS_PORT,
 
 
 def describe_exc(exc) -> str:
-    """Never return an empty string - a bare 'failed:' in the log helps nobody."""
     text = str(exc or "").strip()
     return text or exc.__class__.__name__
 
 
 def socket_open_error(detail: str) -> CaptureError:
-    """Turn a raw WebSocket failure into something a human can act on.
-
-    Chromium allows ONE debugger per page, and refuses the second with a 500, so
-    that specific failure almost always means another chat tool got there first.
-    """
     if "500" in detail or "Invalid response status" in detail:
         return CaptureError(
             "the chat debug socket is busy - another chat tool (usually the GTAW "
@@ -117,11 +79,6 @@ def socket_open_error(detail: str) -> CaptureError:
 
 
 def find_root_targets(targets) -> list:
-    """Every FiveM root UI target, best first.
-
-    There can be more than one, and a stale entry from a previous game session
-    refuses the connection, so we try them all rather than trusting the first.
-    """
     return [t for t in (targets or [])
             if isinstance(t, dict)
             and t.get("url") == ROOT_UI_URL
@@ -129,7 +86,6 @@ def find_root_targets(targets) -> list:
 
 
 def find_root_target(targets) -> dict:
-    """Pick the FiveM root UI target out of /json."""
     for target in targets or []:
         if isinstance(target, dict) and target.get("url") == ROOT_UI_URL:
             return target
@@ -137,7 +93,6 @@ def find_root_target(targets) -> dict:
 
 
 def find_client_frame(frame_tree) -> dict:
-    """Depth-first search for the GTAW HUD frame in a Page.getFrameTree result."""
     if not isinstance(frame_tree, dict):
         return {}
     frame = frame_tree.get("frame")
@@ -151,7 +106,6 @@ def find_client_frame(frame_tree) -> dict:
 
 
 def parse_chat_payload(value) -> list:
-    """Turn the JSON string Runtime.evaluate returned into a list of lines."""
     if isinstance(value, list):
         items = value
     else:
@@ -167,11 +121,6 @@ def parse_chat_payload(value) -> list:
 
 
 def find_overlap(old_lines, new_lines) -> int:
-    """Longest tail of the previous poll that starts the current poll.
-
-    The chat box shows a rolling window, so consecutive polls overlap heavily.
-    Whatever sits past the overlap is new chat.
-    """
     max_len = min(len(old_lines), len(new_lines))
     for length in range(max_len, 0, -1):
         if list(old_lines[len(old_lines) - length:]) == list(new_lines[:length]):
@@ -213,22 +162,11 @@ def default_output_path() -> str:
     return os.path.join(base, "911 Dispatch Relay", OUTPUT_FILENAME)
 
 
-# --------------------------------------------------------------------------- #
-#  transport
-# --------------------------------------------------------------------------- #
-
 class AiohttpTransport:
-    """Chrome DevTools Protocol over aiohttp, driven from one worker thread.
-
-    aiohttp is already a dependency of the app, and getting WebSocket framing
-    right by hand is not worth the risk, so we borrow theirs. The whole class is
-    deliberately thin - everything interesting happens in CaptureEngine, which
-    is testable with a fake transport.
-    """
 
     def __init__(self, targets_url: str = DEVTOOLS_TARGETS_URL, timeout: float = 2.0):
         import asyncio
-        import aiohttp  # noqa: F401  (import here so a missing dep is catchable)
+        import aiohttp
 
         self._asyncio = asyncio
         self._aiohttp = aiohttp
@@ -285,7 +223,7 @@ class AiohttpTransport:
                     raise CaptureError("debug socket closed")
                 data = json.loads(msg.data)
                 if data.get("id") != request_id:
-                    continue  # an unsolicited CDP event - ignore it
+                    continue
                 if data.get("error"):
                     raise CaptureError("%s failed: %s" % (method, data["error"]))
                 return data.get("result") or {}
@@ -324,17 +262,7 @@ def default_transport_factory():
     return AiohttpTransport()
 
 
-# --------------------------------------------------------------------------- #
-#  engine
-# --------------------------------------------------------------------------- #
-
 class CaptureEngine:
-    """Polls the game and appends what it sees to a plain text session file.
-
-    The file is written in exactly the format the Chat Log Assistant uses, so
-    the rest of the app - watcher, differ, parser - stays unchanged and stays
-    tested. It also means you keep a readable log of your session.
-    """
 
     def __init__(self, cfg=None, log=None, transport_factory=None,
                  output_path: str = "", port_check=None, clock=None):
@@ -355,8 +283,6 @@ class CaptureEngine:
         self._transport = None
         self._context_id = 0
         self._previous = []
-        # What we have already written, so a reconnect or a dropped poll can
-        # never replay old chat into the log the watcher is reading.
         self._seen = set()
         self._seen_order = []
         self.repeats_skipped = 0
@@ -364,7 +290,6 @@ class CaptureEngine:
         self._thread = None
         self._err_logged = ""
 
-    # -- lifecycle ---------------------------------------------------------- #
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -373,8 +298,6 @@ class CaptureEngine:
         if folder:
             os.makedirs(folder, exist_ok=True)
         if not os.path.exists(self.output_path):
-            # Give the watcher a real file to attach to straight away, so you can
-            # press Start before FiveM is even open.
             try:
                 with io.open(self.output_path, "w", encoding="utf-8", newline="\n"):
                     pass
@@ -399,7 +322,6 @@ class CaptureEngine:
         self._transport = None
 
     def reset_baseline(self) -> None:
-        """Forget what we have already seen (used when the log is cleared)."""
         self._previous = []
         self._seen = set()
         self._seen_order = []
@@ -414,7 +336,6 @@ class CaptureEngine:
             return "Live capture: waiting - %s" % self.last_error
         return "Live capture: waiting for FiveM"
 
-    # -- worker ------------------------------------------------------------- #
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -422,14 +343,12 @@ class CaptureEngine:
                 worked = self._cycle()
             except CaptureError as exc:
                 worked = self._handle_failure(describe_exc(exc))
-            except Exception as exc:  # never let the thread die
+            except Exception as exc:
                 worked = self._handle_failure(
                     "unexpected capture error: %s" % describe_exc(exc))
             self._stop.wait(self.poll_interval if worked else IDLE_INTERVAL)
 
     def _handle_failure(self, message: str) -> bool:
-        """Closing FiveM kills the socket mid-call. That is not an error worth
-        shouting about, so check the port before we blame anything."""
         was_attached = self.attached
         if not self._port_check():
             self._detach()
@@ -443,7 +362,6 @@ class CaptureEngine:
 
     def _cycle(self) -> bool:
         if not self._port_check():
-            # FiveM is closed. Next launch is a brand new session.
             if self.attached and self._err_logged != "__closed__":
                 self._err_logged = "__closed__"
                 self.log("Live capture: FiveM closed.")
@@ -503,7 +421,6 @@ class CaptureEngine:
         world = transport.call("Page.createIsolatedWorld", {
             "frameId": frame["id"],
             "worldName": WORLD_NAME,
-            # Yes, misspelled - that is the actual name in the DevTools protocol.
             "grantUniveralAccess": True,
         })
         context_id = world.get("executionContextId")
@@ -535,10 +452,8 @@ class CaptureEngine:
             self._err_logged = message
             self.log("Live capture: %s" % message)
 
-    # -- output ------------------------------------------------------------- #
 
     def _truncate(self) -> None:
-        """A fresh attach means a fresh session, so start the file over."""
         try:
             with io.open(self.output_path, "w", encoding="utf-8", newline="\n"):
                 pass
@@ -559,13 +474,6 @@ class CaptureEngine:
                     self._seen.discard(sig)
 
     def _unseen(self, lines, rerender: bool):
-        """Drop lines we have already written.
-
-        A line that carries its own HUD timestamp is safe to de-duplicate:
-        two genuinely separate transmissions will differ by the clock. Lines
-        with no timestamp are only de-duplicated when the window looks like a
-        re-render, so ordinary repeated chatter still gets through.
-        """
         out = []
         for line in lines:
             sig = " ".join((line or "").split())
@@ -582,8 +490,6 @@ class CaptureEngine:
             return
         overlap = find_overlap(self._previous, current)
         fresh = current[overlap:]
-        # No overlap at all against a window we had already seen means the
-        # chat box was re-rendered, not that the whole screen is new chat.
         rerender = bool(self._previous) and overlap == 0 and len(fresh) > 1
         self._previous = current
         if not fresh:

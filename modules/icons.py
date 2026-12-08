@@ -35,6 +35,7 @@ _FA_GLYPHS = {
     "flag": "\uf024",
     "radio": "\uf519",
     "volume": "\uf028",
+    "mute": "\uf6a9",
     "bell": "\uf0f3",
     "shield": "\uf3ed",
     "pin": "\uf3c5",
@@ -44,6 +45,11 @@ _FA_GLYPHS = {
     "search": "\uf002",
     "sun": "\uf185",
     "moon": "\uf186",
+    "check": "\uf00c",
+    "bolt": "\uf0e7",
+    "terminal": "\uf120",
+    "copy": "\uf0c5",
+    "trash": "\uf2ed",
 }
 
 
@@ -289,13 +295,101 @@ def _d_moon(dr, s, c):
     dr.ellipse([ox - r, oy - r, ox + r, oy + r], fill=(0, 0, 0, 0))
 
 
+def _d_mute(dr, s, c):
+    lw = max(2, int(s * 0.075))
+    dr.polygon([(s * 0.16, s * 0.40), (s * 0.30, s * 0.40), (s * 0.46, s * 0.25),
+                (s * 0.46, s * 0.75), (s * 0.30, s * 0.60), (s * 0.16, s * 0.60)], fill=c)
+    dr.line([s * 0.58, s * 0.36, s * 0.84, s * 0.64], fill=c, width=lw)
+    dr.line([s * 0.84, s * 0.36, s * 0.58, s * 0.64], fill=c, width=lw)
+
+
+def _d_check(dr, s, c):
+    lw = max(2, int(s * 0.095))
+    dr.line([s * 0.20, s * 0.52, s * 0.42, s * 0.74], fill=c, width=lw)
+    dr.line([s * 0.42, s * 0.74, s * 0.82, s * 0.28], fill=c, width=lw)
+
+
+def _d_bolt(dr, s, c):
+    pts = [
+        (s * 0.56, s * 0.12), (s * 0.24, s * 0.54), (s * 0.48, s * 0.54),
+        (s * 0.42, s * 0.88), (s * 0.76, s * 0.44), (s * 0.52, s * 0.44),
+    ]
+    dr.polygon(pts, fill=c)
+
+
+def _d_terminal(dr, s, c):
+    lw = max(2, int(s * 0.075))
+    dr.rounded_rectangle([s * 0.14, s * 0.20, s * 0.86, s * 0.80], radius=s * 0.06, outline=c, width=lw)
+    dr.line([s * 0.26, s * 0.38, s * 0.42, s * 0.50], fill=c, width=lw)
+    dr.line([s * 0.42, s * 0.50, s * 0.26, s * 0.62], fill=c, width=lw)
+    dr.line([s * 0.50, s * 0.62, s * 0.72, s * 0.62], fill=c, width=lw)
+
+
+def _d_copy(dr, s, c):
+    lw = max(2, int(s * 0.07))
+    dr.rounded_rectangle([s * 0.34, s * 0.28, s * 0.80, s * 0.82], radius=s * 0.05, outline=c, width=lw)
+    dr.line([s * 0.64, s * 0.20, s * 0.22, s * 0.20], fill=c, width=lw)
+    dr.line([s * 0.22, s * 0.20, s * 0.22, s * 0.68], fill=c, width=lw)
+
+
+def _d_trash(dr, s, c):
+    lw = max(2, int(s * 0.07))
+    dr.line([s * 0.20, s * 0.26, s * 0.80, s * 0.26], fill=c, width=lw)
+    dr.line([s * 0.38, s * 0.18, s * 0.62, s * 0.18], fill=c, width=lw)
+    dr.rounded_rectangle([s * 0.28, s * 0.26, s * 0.72, s * 0.82], radius=s * 0.05, outline=c, width=lw)
+    dr.line([s * 0.43, s * 0.40, s * 0.43, s * 0.70], fill=c, width=lw)
+    dr.line([s * 0.57, s * 0.40, s * 0.57, s * 0.70], fill=c, width=lw)
+
+
+def _d_home(dr, s, c):
+    lw = max(2, int(s * 0.075))
+    dr.line([(s * 0.14, s * 0.48), (s * 0.50, s * 0.16), (s * 0.86, s * 0.48)], fill=c, width=lw, joint="curve")
+    dr.line([(s * 0.24, s * 0.44), (s * 0.24, s * 0.84), (s * 0.76, s * 0.84), (s * 0.76, s * 0.44)], fill=c, width=lw, joint="curve")
+    dr.rectangle([s * 0.43, s * 0.58, s * 0.57, s * 0.84], fill=c)
+
+
+def _d_pulse(dr, s, c):
+    lw = max(2, int(s * 0.075))
+    pts = [
+        (s * 0.10, s * 0.52),
+        (s * 0.28, s * 0.52),
+        (s * 0.39, s * 0.24),
+        (s * 0.52, s * 0.78),
+        (s * 0.64, s * 0.40),
+        (s * 0.72, s * 0.52),
+        (s * 0.90, s * 0.52),
+    ]
+    dr.line(pts, fill=c, width=lw, joint="curve")
+
+
+def _d_walkie(dr, s, c):
+    lw = max(2, int(s * 0.07))
+    dr.line([(s * 0.36, s * 0.10), (s * 0.36, s * 0.30)], fill=c, width=lw)
+    dr.rounded_rectangle([s * 0.26, s * 0.30, s * 0.74, s * 0.88], radius=s * 0.08, outline=c, width=lw)
+    dr.rounded_rectangle([s * 0.35, s * 0.40, s * 0.65, s * 0.56], radius=s * 0.03, outline=c, width=max(2, int(lw * 0.8)))
+    for ry in (0.66, 0.76):
+        for rx in (0.39, 0.50, 0.61):
+            r = s * 0.035
+            dr.ellipse([s * rx - r, s * ry - r, s * rx + r, s * ry + r], fill=c)
+
+
+def _d_download(dr, s, c):
+    lw = max(2, int(s * 0.08))
+    dr.line([(s * 0.50, s * 0.16), (s * 0.50, s * 0.64)], fill=c, width=lw)
+    dr.line([(s * 0.32, s * 0.48), (s * 0.50, s * 0.66), (s * 0.68, s * 0.48)], fill=c, width=lw, joint="curve")
+    dr.line([(s * 0.20, s * 0.72), (s * 0.20, s * 0.84), (s * 0.80, s * 0.84), (s * 0.80, s * 0.72)], fill=c, width=lw, joint="curve")
+
+
 _DRAW = {
     "dashboard": _d_dashboard, "settings": _d_settings, "info": _d_info,
     "play": _d_play, "stop": _d_stop, "mic": _d_mic, "target": _d_target,
     "save": _d_save, "monitor": _d_monitor, "scan": _d_scan, "chip": _d_chip,
-    "flag": _d_flag, "radio": _d_radio, "volume": _d_volume, "bell": _d_bell,
-    "shield": _d_shield, "pin": _d_pin, "siren": _d_siren, "reload": _d_reload,
-    "book": _d_book, "search": _d_search, "sun": _d_sun, "moon": _d_moon,
+    "flag": _d_flag, "radio": _d_radio, "volume": _d_volume, "mute": _d_mute,
+    "bell": _d_bell, "shield": _d_shield, "pin": _d_pin, "siren": _d_siren,
+    "reload": _d_reload, "book": _d_book, "search": _d_search, "sun": _d_sun,
+    "moon": _d_moon, "check": _d_check, "bolt": _d_bolt, "terminal": _d_terminal,
+    "copy": _d_copy, "trash": _d_trash, "home": _d_home, "pulse": _d_pulse,
+    "walkie": _d_walkie, "download": _d_download,
 }
 
 
@@ -340,5 +434,31 @@ def get_ctk_image(name, size=18, color="#334155", dark_color=None):
         image = ctk.CTkImage(light_image=light_pil, dark_image=dark_pil, size=(size, size))
     except Exception:
         image = None
+    _cache[key] = image
+    return image
+
+
+def get_app_logo(size=48, mono: bool = False):
+    if not _PIL or ctk is None:
+        return None
+    key = ("__app_logo__", size, bool(mono))
+    if key in _cache:
+        return _cache[key]
+    image = None
+    names = ("app_logo_mono.png", "app_icon.png", "app.ico") if mono else ("app_icon.png", "app_logo_mono.png", "app.ico")
+    try:
+        from modules import app_paths
+        candidates = [app_paths.resource_path("assets", n) for n in names]
+    except Exception:
+        base = os.path.dirname(_HERE)
+        candidates = [os.path.join(base, "assets", n) for n in names]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                pil = Image.open(path).convert("RGBA")
+                image = ctk.CTkImage(light_image=pil, dark_image=pil, size=(size, size))
+                break
+            except Exception:
+                continue
     _cache[key] = image
     return image

@@ -193,14 +193,10 @@ class MDCManager:
         self._backoff = 0.0
         self._session_ok = True
 
-        # Every record table on an MDC profile is a serverSide DataTable, so the
-        # page we just downloaded holds column headers and NOTHING else. Ask for
-        # the rows before anyone gets to decide this subject is clean.
         records = {}
         if lookup != "plate":
             records = self._fetch_records(html, final_url)
 
-        # the fallback when there's no API key or the AI path yields nothing.
         phrase = ""
         result = {"lookup": lookup, "target": target, "found": True}
         if self.ai_read_page and self.llm is not None and getattr(self.llm, "has_api", None) and self.llm.has_api():
@@ -236,10 +232,8 @@ class MDCManager:
         except Exception as e:
             self._log(f"MDC: could not queue audio ({e})")
 
-    # -- record tables ------------------------------------------------------ #
 
     def _fetch_records(self, html: str, final_url: str) -> dict:
-        """Pull the DataTables rows for the record tables on a profile page."""
         try:
             targets = mdc_parser.find_populate_targets(html)
         except Exception:
@@ -308,7 +302,6 @@ class MDCManager:
 
     @staticmethod
     def _records_text(records: dict) -> str:
-        """Render the rows for the AI, and stop it inventing a clean record."""
         if not records or not records.get("available"):
             return (
                 "\n\n=== CRIMINAL RECORD TABLES: NOT READ ===\n"

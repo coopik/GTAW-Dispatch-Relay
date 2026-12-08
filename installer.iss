@@ -1,10 +1,5 @@
-; Inno Setup script for 911 Dispatch Relay
-; Compile with the Inno Setup Compiler (ISCC.exe) or let build.bat do it.
-; Works with Inno Setup 6 OR 7 (Inno 7 is fully backward compatible with 6 scripts).
-; Download Inno Setup: https://jrsoftware.org/isdl.php
-
 #define AppName "911 Dispatch Relay"
-#define AppVersion "1.6.0"
+#define AppVersion "2.1.0"
 #define AppPublisher "911 Dispatch Relay"
 #define AppExeName "911 Dispatch Relay.exe"
 
@@ -25,7 +20,6 @@ WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 DisableProgramGroupPage=yes
-; Let a silent in-app update replace files while the app closes.
 CloseApplications=yes
 RestartApplications=no
 
@@ -36,7 +30,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
-; The entire PyInstaller output folder.
 Source: "dist\911 Dispatch Relay\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]

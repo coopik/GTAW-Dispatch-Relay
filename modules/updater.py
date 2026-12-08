@@ -1,11 +1,15 @@
+
 from __future__ import annotations
 
 import hashlib
+import html as _html
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 try:
     import requests
@@ -14,12 +18,9 @@ except Exception:
 
 from modules import app_paths
 
-_UA = "911DispatchRelay-Updater"
-# The app is called 911 Dispatch Relay, so a release named
-# "911 Dispatch Relay v1.5.6" used to parse as version 911 and the update
-# check never worked. Require a dotted number, and take the highest one so a
-# title like "v1.5.5 - v1.5.6" resolves to 1.5.6.
+_UA = "911DispatchRelay-Updater/2.0"
 _VER_RE = re.compile(r"v?(\d+(?:\.\d+){1,3})")
+_CACHE_TTL_AUTO_SEC = 900.0
 
 
 def parse_version(text: str) -> tuple:
@@ -41,13 +42,14 @@ def is_newer(remote: str, local: str) -> bool:
 
 
 class UpdateInfo:
-    def __init__(self, version="", url="", notes="", size=0, sha256="", page_url=""):
+    def __init__(self, version="", url="", notes="", size=0, sha256="", page_url="", source="api"):
         self.version = str(version or "")
         self.url = str(url or "")
         self.notes = str(notes or "")
         self.size = int(size or 0)
         self.sha256 = str(sha256 or "").strip().lower()
         self.page_url = str(page_url or "")
+        self.source = str(source or "api")
 
 
 class Updater:
@@ -57,9 +59,6 @@ class Updater:
         self.manifest_url = self.normalize_url(u.get("manifest_url", ""))
         self.check_on_start = bool(u.get("check_on_start", True))
         self.allow_prerelease = bool(u.get("allow_prerelease", False))
-        # Re-publishing a rebuilt v1.6.0 is a normal way to ship a fix, but a
-        # plain version compare calls that "up to date" and refuses to install.
-        # Manual checks therefore also offer to reinstall the same version.
         self.allow_reinstall = bool(u.get("allow_reinstall", True))
         self.timeout = float(u.get("timeout", 15) or 15)
         self.app_version = str(app_version or "")
@@ -67,7 +66,6 @@ class Updater:
 
     @staticmethod
     def normalize_url(url) -> str:
-        """Accept a release API URL, a plain GitHub repo link, or owner/repo."""
         raw = str(url or "").strip().rstrip("/")
         if not raw:
             return ""
@@ -81,10 +79,7 @@ class Updater:
         if not m:
             m = re.match(r"^([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?$", raw)
         if m:
-            return "https://api.github.com/repos/%s/%s/releases/latest" % (
-                m.group(1),
-                m.group(2),
-            )
+            return f"https://api.github.com/repos/{m.group(1)}/{m.group(2)}/releases/latest"
         return raw
 
     def repo_slug(self) -> str:
@@ -96,122 +91,263 @@ class Updater:
             return parts[0] + "/" + parts[1]
         return ""
 
+    def releases_page_url(self) -> str:
+        slug = self.repo_slug()
+        return f"https://github.com/{slug}/releases" if slug else ""
+
     def configured(self) -> bool:
-        return bool(self.enabled and requests is not None
-                    and self.manifest_url.startswith("https://"))
+        return bool(
+            self.enabled and requests is not None and self.manifest_url.startswith("https://")
+        )
 
     def can_install(self) -> bool:
         return bool(app_paths.is_frozen() and os.name == "nt")
 
-    def _get(self, url):
-        return requests.get(
-            url,
+
+    @staticmethod
+    def _cache_path() -> str:
+        return os.path.join(app_paths.user_data_dir(), "update_cache.json")
+
+    def _read_cache(self, url: str) -> dict:
+        try:
+            with open(self._cache_path(), "r", encoding="utf-8") as fh:
+                blob = json.load(fh)
+            if isinstance(blob, dict) and blob.get("url") == url:
+                return blob
+        except Exception:
+            pass
+        return {}
+
+    def _write_cache(self, url: str, etag: str, data) -> None:
+        try:
+            payload = {
+                "url": url,
+                "etag": etag or "",
+                "fetched_at": time.time(),
+                "data": data,
+            }
+            with open(self._cache_path(), "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+        except Exception:
+            pass
+
+
+    def _get(self, url: str, extra_headers: dict | None = None):
+        hdrs = {"User-Agent": _UA, "Accept": "application/vnd.github+json"}
+        if extra_headers:
+            hdrs.update(extra_headers)
+        return requests.get(url, timeout=self.timeout, allow_redirects=True, headers=hdrs)
+
+    @staticmethod
+    def _rate_limited(resp) -> str:
+        wait_note = ""
+        try:
+            reset = int(resp.headers.get("X-RateLimit-Reset") or 0)
+            if reset > 0:
+                mins = max(1, int(round((reset - time.time()) / 60.0)))
+                wait_note = f" Limit resets in ~{mins} min."
+        except Exception:
+            pass
+        return "GitHub API rate limit reached (60 checks/hr)." + wait_note
+
+    def _fetch_github_web(self, slug: str):
+        if not slug:
+            return None, "No GitHub repository configured."
+        latest_url = f"https://github.com/{slug}/releases/latest"
+        resp = requests.get(
+            latest_url,
             timeout=self.timeout,
             allow_redirects=True,
-            headers={"User-Agent": _UA, "Accept": "application/vnd.github+json"},
+            headers={"User-Agent": _UA, "Accept": "text/html"},
         )
+        if resp.status_code != 200:
+            return None, f"GitHub release page returned HTTP {resp.status_code}."
+        final_url = str(resp.url or "")
+        m_tag = re.search(r"/releases/tag/([^/?#]+)", final_url)
+        if not m_tag:
+            return None, f"No published releases found for {slug}."
+        tag = m_tag.group(1)
 
-    def _fetch(self):
+        notes = ""
+        m_body = re.search(
+            r'<div[^>]+class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>',
+            resp.text,
+            re.S | re.I,
+        )
+        if m_body:
+            raw_notes = re.sub(r"<br\s*/?>", "\n", m_body.group(1), flags=re.I)
+            raw_notes = re.sub(r"</p>|</li>", "\n", raw_notes, flags=re.I)
+            raw_notes = re.sub(r"<[^>]+>", "", raw_notes)
+            notes = _html.unescape(raw_notes).strip()
+
+        assets: list[dict] = []
+        try:
+            exp_url = f"https://github.com/{slug}/releases/expanded_assets/{tag}"
+            ar = requests.get(
+                exp_url,
+                timeout=self.timeout,
+                allow_redirects=True,
+                headers={"User-Agent": _UA, "Accept": "text/html"},
+            )
+            if ar.status_code == 200:
+                pat = re.compile(
+                    r'href="(/' + re.escape(slug) + r'/releases/download/[^"]+\.exe)"',
+                    re.I,
+                )
+                seen: set[str] = set()
+                for m_a in pat.finditer(ar.text):
+                    rel_href = m_a.group(1)
+                    if rel_href in seen:
+                        continue
+                    seen.add(rel_href)
+                    assets.append(
+                        {
+                            "name": os.path.basename(rel_href),
+                            "browser_download_url": "https://github.com" + rel_href,
+                            "size": 0,
+                        }
+                    )
+        except Exception:
+            pass
+
+        return {
+            "tag_name": tag,
+            "name": tag,
+            "body": notes,
+            "html_url": final_url,
+            "assets": assets,
+            "_source": "web",
+        }, None
+
+    def _fetch(self, force: bool = False):
         url = self.manifest_url
+        cache = self._read_cache(url)
+
+        if (
+            not force
+            and cache.get("data")
+            and (time.time() - float(cache.get("fetched_at") or 0.0)) < _CACHE_TTL_AUTO_SEC
+        ):
+            return cache["data"], None
+
         if "api.github.com" not in url:
-            resp = self._get(url)
+            headers = {"If-None-Match": cache["etag"]} if cache.get("etag") else None
+            resp = self._get(url, headers)
+            if resp.status_code == 304 and cache.get("data"):
+                self._write_cache(url, cache.get("etag", ""), cache["data"])
+                return cache["data"], None
             resp.raise_for_status()
-            return resp.json(), None
+            data = resp.json()
+            self._write_cache(url, resp.headers.get("ETag", ""), data)
+            return data, None
+
         base = url.split("/releases", 1)[0]
         slug = self.repo_slug() or "the configured repository"
-        # /releases/latest hides drafts AND pre-releases, which is why a repo
-        # that only has pre-releases looks empty. Fall back to the full list.
+
         if not self.allow_prerelease:
-            resp = self._get(base + "/releases/latest")
+            target_url = base + "/releases/latest"
+            headers = {"If-None-Match": cache["etag"]} if cache.get("etag") else None
+            resp = self._get(target_url, headers)
+            if resp.status_code == 304 and cache.get("data"):
+                self._write_cache(url, cache.get("etag", ""), cache["data"])
+                return cache["data"], None
             if resp.status_code == 200:
-                return resp.json(), None
-            if resp.status_code == 403:
-                return None, self._rate_limited(resp)
+                data = resp.json()
+                self._write_cache(url, resp.headers.get("ETag", ""), data)
+                return data, None
+            if resp.status_code in (403, 429):
+                web_data, web_err = self._fetch_github_web(self.repo_slug())
+                if web_data:
+                    self._write_cache(url, cache.get("etag", ""), web_data)
+                    return web_data, None
+                if cache.get("data"):
+                    return cache["data"], None
+                return None, self._rate_limited(resp) + (f" ({web_err})" if web_err else "")
             if resp.status_code not in (404, 401):
                 resp.raise_for_status()
-        resp = self._get(base + "/releases?per_page=30")
-        if resp.status_code == 403:
+
+        resp = self._get(base + "/releases?per_page=20")
+        if resp.status_code in (403, 429):
+            web_data, web_err = self._fetch_github_web(self.repo_slug())
+            if web_data:
+                return web_data, None
+            if cache.get("data"):
+                return cache["data"], None
             return None, self._rate_limited(resp)
         if resp.status_code in (401, 404):
-            return None, (
-                "GitHub could not read %s. Check the repository name in "
-                "config.yaml and make sure the repository is public." % slug
-            )
+            web_data, _ = self._fetch_github_web(self.repo_slug())
+            if web_data:
+                return web_data, None
+            return None, f"GitHub could not read {slug}. Verify the repository is public."
         resp.raise_for_status()
         items = resp.json()
         if not isinstance(items, list) or not items:
-            return None, (
-                "No releases published yet for %s. Publish a release on GitHub "
-                "and attach the installer to it." % slug
-            )
+            return None, f"No releases published yet for {slug}."
         live = [r for r in items if isinstance(r, dict) and not r.get("draft")]
         if not live:
-            return None, (
-                "%s only has draft releases. Publish one so the app can see it." % slug
-            )
+            return None, f"{slug} only has draft releases."
         stable = [r for r in live if not r.get("prerelease")]
         pool = live if self.allow_prerelease else (stable or live)
-        pool = sorted(
-            pool,
+        pool.sort(
             key=lambda r: parse_version(str(r.get("tag_name") or r.get("name") or "")),
             reverse=True,
         )
+        self._write_cache(url, resp.headers.get("ETag", ""), pool[0])
         return pool[0], None
-
-    @staticmethod
-    def _rate_limited(resp):
-        left = ""
-        try:
-            if str(resp.headers.get("X-RateLimit-Remaining", "")) == "0":
-                left = " GitHub allows 60 checks an hour from one address."
-        except Exception:
-            pass
-        return "GitHub is rate limiting update checks right now." + left
 
     def check(self, force: bool = False):
         if not self.configured():
             if requests is None:
-                return False, None, "Update checks need the requests package."
+                return False, None, "Update checks require the requests package."
             if not self.enabled:
-                return False, None, "Update checks are turned off."
-            return False, None, "No update source is configured."
+                return False, None, "Automatic update checks are disabled in Settings."
+            return False, None, "No update repository URL is configured."
         try:
-            data, err = self._fetch()
+            data, err = self._fetch(force=force)
         except Exception as exc:
-            return False, None, "Could not reach the update server: %s" % exc
+            slug = self.repo_slug()
+            if slug:
+                try:
+                    data, err = self._fetch_github_web(slug)
+                except Exception:
+                    return False, None, f"Could not reach GitHub: {exc}"
+            else:
+                return False, None, f"Could not reach the update server: {exc}"
         if err:
             return False, None, err
         try:
             info = self._parse(data)
         except Exception as exc:
-            return False, None, "Update information could not be read: %s" % exc
+            return False, None, f"Update metadata could not be read: {exc}"
         if info is None:
-            return False, None, "No installer was published with the latest release."
+            return False, None, "No release was found on GitHub."
+
         newer = is_newer(info.version, self.app_version)
         same = parse_version(info.version) == parse_version(self.app_version)
-        # A rebuilt release under the SAME version tag still has to be
-        # installable, otherwise "Update" reports success and changes nothing.
-        offer = newer or (same and (force or self.allow_reinstall))
+        offer = newer or (same and force and self.allow_reinstall)
+
         if offer and not info.url:
-            return True, info, ("Version %s is published, but that release has no "
-                                "installer attached - open the release page to get it."
-                                % info.version)
+            return True, info, (
+                f"Version {info.version} is published (no Windows installer attached — "
+                f"open the GitHub release page to download)."
+            )
         if newer:
-            return True, info, "Version %s is available." % info.version
+            return True, info, f"Update available: {info.version} (you have v{self.app_version})."
         if offer:
-            return True, info, ("You already have %s. This will reinstall the "
-                                "latest published build of it." % info.version)
-        return False, info, "You are up to date."
+            return True, info, f"Latest build {info.version} matches your version (reinstall available)."
+        return False, info, (
+            f"You are up to date (running v{self.app_version}; latest GitHub release is {info.version})."
+        )
 
     def _parse(self, data):
         if isinstance(data, list):
             data = next((r for r in data if not r.get("draft")), None)
             if data is None:
                 return None
+        source = str(data.get("_source") or "api")
         if "tag_name" in data or "assets" in data:
             version = data.get("tag_name") or data.get("name") or ""
             if parse_version(version) == (0,):
-                # An untagged or oddly named release still has a title.
                 version = data.get("name") or version
             asset = None
             for a in data.get("assets") or []:
@@ -225,29 +361,38 @@ class Updater:
                         asset = a
                         break
             if asset is None:
-                return UpdateInfo(version=version,
-                                  notes=data.get("body", ""),
-                                  page_url=data.get("html_url", ""))
-            return UpdateInfo(version=version,
-                              url=asset.get("browser_download_url", ""),
-                              notes=data.get("body", ""),
-                              size=asset.get("size", 0),
-                              page_url=data.get("html_url", ""))
-        return UpdateInfo(version=data.get("version", ""),
-                          url=data.get("url", "") or data.get("installer", ""),
-                          notes=data.get("notes", "") or data.get("changelog", ""),
-                          size=data.get("size", 0),
-                          sha256=data.get("sha256", ""),
-                          page_url=data.get("page", ""))
+                return UpdateInfo(
+                    version=version,
+                    notes=data.get("body", ""),
+                    page_url=data.get("html_url", "") or self.releases_page_url(),
+                    source=source,
+                )
+            return UpdateInfo(
+                version=version,
+                url=asset.get("browser_download_url", ""),
+                notes=data.get("body", ""),
+                size=asset.get("size", 0),
+                page_url=data.get("html_url", "") or self.releases_page_url(),
+                source=source,
+            )
+        return UpdateInfo(
+            version=data.get("version", ""),
+            url=data.get("url", "") or data.get("installer", ""),
+            notes=data.get("notes", "") or data.get("changelog", ""),
+            size=data.get("size", 0),
+            sha256=data.get("sha256", ""),
+            page_url=data.get("page", "") or self.releases_page_url(),
+            source=source,
+        )
 
     def download(self, info: UpdateInfo, progress=None):
         if requests is None:
-            return False, "Downloading needs the requests package."
+            return False, "Downloading updates requires the requests package."
         if not (info and info.url.startswith("https://")):
-            return False, "That release has no valid download link."
+            return False, "This release has no HTTPS installer download link."
         name = os.path.basename(info.url.split("?")[0]) or "update.exe"
         if not name.lower().endswith(".exe"):
-            return False, "The published update is not an installer."
+            return False, "The published update asset is not a Windows installer (.exe)."
         folder = os.path.join(app_paths.user_data_dir(), "updates")
         try:
             os.makedirs(folder, exist_ok=True)
@@ -256,9 +401,11 @@ class Updater:
         path = os.path.join(folder, name)
         tmp = path + ".part"
         digest = hashlib.sha256()
+        first_bytes = b""
         try:
-            with requests.get(info.url, timeout=self.timeout, stream=True,
-                              headers={"User-Agent": _UA}) as resp:
+            with requests.get(
+                info.url, timeout=max(30.0, self.timeout), stream=True, headers={"User-Agent": _UA}
+            ) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("Content-Length") or info.size or 0)
                 done = 0
@@ -266,6 +413,8 @@ class Updater:
                     for chunk in resp.iter_content(chunk_size=262144):
                         if not chunk:
                             continue
+                        if len(first_bytes) < 2:
+                            first_bytes += chunk[: 2 - len(first_bytes)]
                         fh.write(chunk)
                         digest.update(chunk)
                         done += len(chunk)
@@ -276,46 +425,71 @@ class Updater:
                 os.remove(tmp)
             except Exception:
                 pass
-            return False, "Download failed: %s" % exc
+            return False, f"Download failed: {exc}"
+
+        if first_bytes != b"MZ":
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+            return False, "Downloaded file is not a valid Windows executable (discarded)."
+
         if info.sha256 and digest.hexdigest().lower() != info.sha256:
             try:
                 os.remove(tmp)
             except Exception:
                 pass
-            return False, "The download did not match its checksum and was discarded."
+            return False, "Checksum verification failed; download discarded."
+
         try:
             if os.path.exists(path):
                 os.remove(path)
             os.replace(tmp, path)
         except Exception as exc:
-            return False, "Could not save the installer: %s" % exc
+            return False, f"Could not finalize downloaded installer: {exc}"
         return True, path
 
     def install(self, setup_path: str):
         if not os.path.exists(setup_path):
             return False, "The downloaded installer is missing."
         if not self.can_install():
-            return False, ("Automatic install only works in the installed Windows build. "
-                           "The installer was saved to %s - run it yourself." % setup_path)
+            return False, (
+                f"Running from source — installer saved to {setup_path}. "
+                "Run it manually or pull the latest repo."
+            )
         exe = sys.executable
-        # The app has to be gone before the installer can replace its files, so the
-        # sequence is handed to a detached script: wait, install silently, relaunch.
+        pid = os.getpid()
         script = (
             "@echo off\r\n"
-            "ping -n 4 127.0.0.1 >nul\r\n"
-            'start "" /wait "%s" /SILENT /SUPPRESSMSGBOXES /NOCANCEL /NORESTART /CLOSEAPPLICATIONS\r\n'
-            'start "" "%s"\r\n'
-            'del "%%~f0"\r\n'
-        ) % (setup_path, exe)
+            "setlocal\r\n"
+            f"set PID={pid}\r\n"
+            "set /a tries=0\r\n"
+            ":waitloop\r\n"
+            "tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n"
+            "if %ERRORLEVEL%==0 (\r\n"
+            "  set /a tries+=1\r\n"
+            "  if %tries% LSS 20 (\r\n"
+            "    ping -n 2 127.0.0.1 >NUL\r\n"
+            "    goto waitloop\r\n"
+            "  )\r\n"
+            ")\r\n"
+            f'start "" /wait "{setup_path}" /SILENT /SUPPRESSMSGBOXES /NOCANCEL /NORESTART /CLOSEAPPLICATIONS\r\n'
+            f'start "" "{exe}"\r\n'
+            'del "%~f0"\r\n'
+        )
         try:
             folder = os.path.join(app_paths.user_data_dir(), "updates")
             os.makedirs(folder, exist_ok=True)
             cmd_path = os.path.join(folder, "apply_update.cmd")
             with open(cmd_path, "w", encoding="ascii", errors="ignore") as fh:
                 fh.write(script)
-            flags = 0x00000008 | 0x08000000  # DETACHED_PROCESS | CREATE_NO_WINDOW
-            subprocess.Popen(["cmd.exe", "/c", cmd_path], creationflags=flags,
-                             close_fds=True, cwd=folder)
+            flags = 0x00000008 | 0x08000000
+            subprocess.Popen(
+                ["cmd.exe", "/c", cmd_path],
+                creationflags=flags,
+                close_fds=True,
+                cwd=folder,
+            )
         except Exception as exc:
-            return False, "Could not start the installer: %s" % exc
-        return True, "Installing the update. The app will close and reopen on its own."
+            return False, f"Could not launch updater script: {exc}"
+        return True, "Installing update — the app will close and reopen automatically."

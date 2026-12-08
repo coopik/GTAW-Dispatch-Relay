@@ -1,19 +1,3 @@
-"""
-GTA V / GTA World geography for 911 Dispatch Relay.
-
-What this module gives the app:
-  * A full gazetteer of San Andreas street names, districts (neighbourhoods),
-    landmarks and freeways.
-  * Typo-tolerant resolution, so a caller who types "Little Soeul", "Vinwood"
-    or "Grove St" still gets the correct, correctly-spelled place read out
-    over TTS.
-  * A deterministic, LAPD-style 4-digit Reporting District (RD) for any
-    location, plus the spoken form ("thirteen thirteen", "forty fifty one").
-
-Everything here is pure standard library so the app keeps working offline.
-If `rapidfuzz` happens to be installed it is used automatically because it is
-roughly 20x faster than difflib on the same comparisons.
-"""
 
 from __future__ import annotations
 
@@ -22,18 +6,36 @@ import unicodedata
 from difflib import SequenceMatcher
 from functools import lru_cache
 
-try:  # optional speed-up, never required
-    from rapidfuzz import fuzz as _rf_fuzz  # type: ignore
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
 
     _HAVE_RAPIDFUZZ = True
-except Exception:  # pragma: no cover - optional dependency
+except Exception:
     _rf_fuzz = None
     _HAVE_RAPIDFUZZ = False
 
 
-# ---------------------------------------------------------------------------
-# Gazetteer
-# ---------------------------------------------------------------------------
+_CFG_ENABLED = True
+_CFG_CORRECT_TYPOS = True
+_CFG_THRESHOLD = 0.78
+_CFG_SPEAK_RD = True
+
+
+def configure(cfg: dict | None = None) -> None:
+    global _CFG_ENABLED, _CFG_CORRECT_TYPOS, _CFG_THRESHOLD, _CFG_SPEAK_RD
+    cfg = cfg or {}
+    _CFG_ENABLED = bool(cfg.get("enabled", True))
+    _CFG_CORRECT_TYPOS = bool(cfg.get("correct_typos", True))
+    try:
+        _CFG_THRESHOLD = max(0.5, min(0.99, float(cfg.get("threshold", 0.78) or 0.78)))
+    except Exception:
+        _CFG_THRESHOLD = 0.78
+    _CFG_SPEAK_RD = bool(cfg.get("speak_rd", True))
+    try:
+        rd_for.cache_clear()
+    except Exception:
+        pass
+
 
 LOS_SANTOS_STREETS = (
     "Abattoir Avenue", "Abe Milton Parkway", "Ace Jones Drive",
@@ -116,32 +118,23 @@ HIGHWAYS = (
     "Elysian Fields Freeway", "Route 68", "Route 1",
 )
 
-# District -> LAPD-style division number used to build the RD.
-# 2-digit division + 2-digit basic car area = the classic 4-digit RD.
 DISTRICTS = {
-    # ---- Central / Downtown ------------------------------------------------
     "Pillbox Hill": 1, "Legion Square": 1, "Textile City": 1,
     "Mission Row": 1, "Downtown Los Santos": 1, "Alta": 1,
     "Strawberry": 13, "Davis": 12, "Chamberlain Hills": 12,
     "Rancho": 12, "Carson": 12, "South Los Santos": 12,
-    # ---- Rampart / Koreatown ----------------------------------------------
     "Little Seoul": 2, "La Puerta": 2, "Pacific Bluffs": 8,
-    # ---- Hollenbeck / East -------------------------------------------------
     "La Mesa": 4, "El Burro Heights": 4, "Murrieta Heights": 4,
     "East Los Santos": 4, "Cypress Flats": 4, "Banning": 5,
     "Elysian Island": 5, "Terminal": 5, "Port of Los Santos": 5,
-    # ---- Hollywood / Vinewood ---------------------------------------------
     "Vinewood": 6, "West Vinewood": 6, "East Vinewood": 6,
     "Downtown Vinewood": 6, "Vinewood Hills": 6, "Hawick": 6,
     "Mirror Park": 11, "Tataviam Mountains": 11,
-    # ---- West LA -----------------------------------------------------------
     "Rockford Hills": 8, "Richman": 8, "Richman Glen": 8,
     "Morningwood": 8, "Burton": 8, "GWC and Golfing Society": 8,
-    # ---- Pacific -----------------------------------------------------------
     "Vespucci": 14, "Vespucci Beach": 14, "Vespucci Canals": 14,
     "Del Perro": 14, "Del Perro Beach": 14, "Puerto Del Sol": 14,
     "Los Santos International Airport": 14, "LSIA": 14,
-    # ---- County / Blaine ---------------------------------------------------
     "Sandy Shores": 20, "Grapeseed": 21, "Paleto Bay": 22,
     "Harmony": 20, "Stab City": 20, "Grand Senora Desert": 20,
     "Great Chaparral": 21, "Chumash": 23, "Tongva Hills": 23,
@@ -159,7 +152,6 @@ DISTRICTS = {
     "Vinewood Racetrack": 6, "Maze Bank Arena": 5,
 }
 
-# High-traffic landmarks operators call in by name.
 LANDMARKS = {
     "Maze Bank Tower": "Pillbox Hill",
     "Maze Bank Arena": "Maze Bank Arena",
@@ -211,8 +203,6 @@ LANDMARKS = {
 
 STREETS = tuple(dict.fromkeys(LOS_SANTOS_STREETS + BLAINE_STREETS + HIGHWAYS))
 
-# Which district each street mainly runs through, for RD purposes. Streets not
-# listed fall back to a stable hash so they still get a consistent RD.
 STREET_DISTRICT_HINTS = {
     "Grove Street": "Davis", "Carson Avenue": "Davis",
     "Davis Avenue": "Davis", "Roy Lowenstein Boulevard": "Davis",
@@ -258,10 +248,6 @@ STREET_DISTRICT_HINTS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Normalisation
-# ---------------------------------------------------------------------------
-
 _SUFFIX_EXPAND = {
     "st": "street", "str": "street", "ave": "avenue", "av": "avenue",
     "blvd": "boulevard", "blv": "boulevard", "bvd": "boulevard",
@@ -295,7 +281,6 @@ def _strip_accents(text):
 
 @lru_cache(maxsize=4096)
 def normalize(text):
-    """Aggressive normalisation used for fuzzy comparison only."""
     if not text:
         return ""
     t = _strip_accents(str(text)).lower()
@@ -311,7 +296,6 @@ def normalize(text):
 
 @lru_cache(maxsize=4096)
 def _skeleton(text):
-    """Letters only, collapsed doubles - forgives 'Seoul'/'Soeul' style slips."""
     t = normalize(text).replace(" ", "")
     return re.sub(r"(.)\1+", r"\1", t)
 
@@ -323,10 +307,6 @@ def _ratio(a, b):
         return float(_rf_fuzz.ratio(a, b)) / 100.0
     return SequenceMatcher(None, a, b).ratio()
 
-
-# ---------------------------------------------------------------------------
-# Index (built once at import)
-# ---------------------------------------------------------------------------
 
 class _Entry:
     __slots__ = ("canonical", "kind", "district", "norm", "skel", "tokens")
@@ -357,7 +337,6 @@ def _build_index():
         exact.setdefault(e.skel, e)
         for tok in e.tokens:
             token_ix.setdefault(tok, []).append(e)
-            # 4-char prefix bucket catches misspelled tokens cheaply
             if len(tok) >= 4:
                 token_ix.setdefault(tok[:4], []).append(e)
     return entries, exact, token_ix
@@ -367,7 +346,6 @@ _ENTRIES, _EXACT, _TOKEN_IX = _build_index()
 
 
 class LocationMatch:
-    """Result of resolving a caller-supplied location string."""
 
     __slots__ = (
         "canonical", "kind", "district", "confidence", "original", "corrected"
@@ -383,7 +361,7 @@ class LocationMatch:
             canonical and normalize(canonical) != normalize(original or "")
         )
 
-    def __repr__(self):  # pragma: no cover - debugging aid
+    def __repr__(self):
         return (
             "LocationMatch(%r, kind=%r, district=%r, conf=%.2f)"
             % (self.canonical, self.kind, self.district, self.confidence)
@@ -392,7 +370,6 @@ class LocationMatch:
 
 @lru_cache(maxsize=2048)
 def match_place(text, threshold=0.78):
-    """Resolve one place name. Returns None when nothing is close enough."""
     if not text or not str(text).strip():
         return None
     original = str(text).strip()
@@ -404,7 +381,6 @@ def match_place(text, threshold=0.78):
     if hit:
         return LocationMatch(hit.canonical, hit.kind, hit.district, 1.0, original)
 
-    # Gather a small candidate pool instead of scanning the whole gazetteer.
     tokens = norm.split()
     pool = {}
     for tok in tokens:
@@ -421,7 +397,6 @@ def match_place(text, threshold=0.78):
         score = _ratio(norm, e.norm)
         if score < 0.95:
             score = max(score, _ratio(skel, e.skel) * 0.99)
-        # Reward shared whole tokens: "little soeul" shares "little".
         if token_set and e.tokens:
             overlap = len(e.tokens & token_set) / max(len(e.tokens), len(token_set))
             score = max(score, (score * 0.7) + (overlap * 0.3))
@@ -436,7 +411,6 @@ def match_place(text, threshold=0.78):
 
 
 def district_for(name):
-    """Best-guess district for a street, landmark or district name."""
     m = match_place(name) if name else None
     if not m:
         return None
@@ -445,23 +419,20 @@ def district_for(name):
     return m.district
 
 
-def resolve_location(raw, threshold=0.78):
-    """
-    Resolve a full location string, including intersections.
-
-    Returns a dict with:
-        spoken     - corrected text to read over TTS (falls back to the input)
-        parts      - list of LocationMatch for each resolved component
-        district   - best district guess
-        corrected  - True when at least one spelling was fixed
-        confidence - lowest confidence across resolved parts
-    """
+def resolve_location(raw, threshold=None):
     raw = (raw or "").strip()
     if not raw:
         return {
             "spoken": "", "parts": [], "district": None,
             "corrected": False, "confidence": 0.0,
         }
+    if not _CFG_ENABLED:
+        return {
+            "spoken": raw, "parts": [], "district": None,
+            "corrected": False, "confidence": 0.0,
+        }
+
+    eff_threshold = _CFG_THRESHOLD if threshold is None else float(threshold)
 
     chunks = [c.strip(" .,;:-") for c in _INTERSECTION_SPLIT.split(raw)]
     chunks = [c for c in chunks if c]
@@ -474,12 +445,15 @@ def resolve_location(raw, threshold=0.78):
     confidences = []
 
     for chunk in chunks:
-        m = match_place(chunk, threshold)
+        m = match_place(chunk, eff_threshold)
         if m:
             parts.append(m)
-            spoken_bits.append(m.canonical)
+            if _CFG_CORRECT_TYPOS or not m.corrected:
+                spoken_bits.append(m.canonical)
+                corrected = corrected or m.corrected
+            else:
+                spoken_bits.append(chunk)
             confidences.append(m.confidence)
-            corrected = corrected or m.corrected
         else:
             spoken_bits.append(chunk)
 
@@ -506,21 +480,49 @@ def resolve_location(raw, threshold=0.78):
 
 
 def correct_location(raw):
-    """Convenience wrapper: return the corrected, speakable location text."""
     return resolve_location(raw)["spoken"] or (raw or "")
 
 
 def is_known_place(text):
-    """True when the text resolves to a real San Andreas place."""
-    return match_place(text) is not None
+    return match_place(text, _CFG_THRESHOLD) is not None
 
 
-# ---------------------------------------------------------------------------
-# Reporting Districts (RD)
-# ---------------------------------------------------------------------------
+_PLACE_SCAN_NAMES = sorted(
+    {e.canonical for e in _ENTRIES if len(e.canonical) >= 5},
+    key=len,
+    reverse=True,
+)
+_PLACE_SCAN_RE = re.compile(
+    r"\b(" + "|".join(re.escape(n) for n in _PLACE_SCAN_NAMES) + r")\b",
+    re.I,
+)
+
+
+@lru_cache(maxsize=1024)
+def find_place_in_text(text: str | None) -> str | None:
+    if not text or not _CFG_ENABLED:
+        return None
+    m = _PLACE_SCAN_RE.search(str(text))
+    if not m:
+        return None
+    hit = match_place(m.group(1), _CFG_THRESHOLD)
+    return hit.canonical if hit else m.group(1)
+
+
+def same_area(loc_a: str | None, loc_b: str | None) -> bool:
+    if not loc_a or not loc_b:
+        return False
+    na, nb = normalize(loc_a), normalize(loc_b)
+    if not na or not nb:
+        return False
+    if na == nb or na in nb or nb in na:
+        return True
+    da = district_for(loc_a)
+    db = district_for(loc_b)
+    return bool(da and db and da.lower() == db.lower())
+
 
 def _stable_hash(text):
-    """FNV-1a. Deterministic across runs (unlike hash())."""
     h = 0x811C9DC5
     for ch in text.encode("utf-8", "ignore"):
         h ^= ch
@@ -530,14 +532,18 @@ def _stable_hash(text):
 
 @lru_cache(maxsize=2048)
 def rd_for(location):
-    """
-    A stable, believable 4-digit LAPD-style Reporting District.
-
-    Format mirrors the real thing: 2-digit division + 2-digit basic car area.
-    The same location always produces the same RD, so a street keeps its RD
-    for the whole shift instead of changing on every call.
-    """
     text = (location or "").strip()
+    if text:
+        try:
+            from modules import divisions as _div
+            district = district_for(text)
+            m = match_place(text)
+            canon = m.canonical if m else text
+            mapped = _div.rd_for_location(canon, district_hint=district)
+            if mapped:
+                return mapped
+        except Exception:
+            pass
     if not text:
         division = 1
         seed = "unknown"
@@ -550,7 +556,7 @@ def rd_for(location):
         seed = (m.canonical if m else text).lower()
 
     division = max(1, min(division, 26))
-    beat = (_stable_hash(seed) % 98) + 1  # 01 - 98
+    beat = (_stable_hash(seed) % 98) + 1
     return "%02d%02d" % (division, beat)
 
 
@@ -566,7 +572,6 @@ _TENS = (
 
 
 def _two_digit_words(pair, leading):
-    """Speak a 2-digit group the way a dispatcher reads an RD."""
     n = int(pair)
     if n == 0:
         return "oh oh" if leading else "hundred"
@@ -579,7 +584,6 @@ def _two_digit_words(pair, leading):
 
 
 def speak_rd(rd):
-    """'1313' -> 'thirteen thirteen'; '4051' -> 'forty fifty one'."""
     digits = re.sub(r"\D", "", str(rd or ""))
     if len(digits) != 4:
         return " ".join(_ONES[int(d)] for d in digits if d.isdigit())
@@ -589,16 +593,14 @@ def speak_rd(rd):
 
 
 def rd_phrase(location):
-    """Ready-to-speak RD fragment, e.g. 'R D, thirteen thirteen'.
-
-    'R D' is spelled with spaces so every TTS engine reads the letters
-    instead of trying to pronounce 'RD' as a word.
-    """
+    if not (_CFG_ENABLED and _CFG_SPEAK_RD):
+        return ""
     return "R D, " + speak_rd(rd_for(location))
 
 
 __all__ = [
     "STREETS", "DISTRICTS", "LANDMARKS", "HIGHWAYS", "LocationMatch",
-    "match_place", "resolve_location", "correct_location", "is_known_place",
+    "configure", "match_place", "resolve_location", "correct_location",
+    "is_known_place", "find_place_in_text", "same_area",
     "district_for", "rd_for", "speak_rd", "rd_phrase", "normalize",
 ]

@@ -1,31 +1,41 @@
-"""
-Dispatch brain: decides what deserves radio traffic and what does not.
-
-The old pipeline flagged anything that matched a keyword, then let the LLM (or
-the offline builder) turn it into a call-out. That produced a lot of noise:
-out-of-character chatter, hang-ups, prank calls, information requests and
-duplicate reports were all read over the air as if they were real incidents.
-
-This module scores each candidate before it ever reaches TTS. It is fully
-offline and deterministic, so it costs no tokens and adds no latency.
-
-Usage:
-    brain = Brain(cfg.get("brain", {}))
-    verdict = brain.evaluate(flag)
-    if not verdict.broadcast:
-        skip(verdict.reason)
-"""
 
 from __future__ import annotations
 
 import re
 import time
 
-# ---------------------------------------------------------------------------
-# Signal tables
-# ---------------------------------------------------------------------------
+try:
+    from modules.geo import (
+        district_for as geo_district_for,
+        find_place_in_text as geo_find_place,
+        same_area as geo_same_area,
+    )
+except Exception:
+    try:
+        from .geo import (
+            district_for as geo_district_for,
+            find_place_in_text as geo_find_place,
+            same_area as geo_same_area,
+        )
+    except Exception:
+        def geo_district_for(_text):
+            return None
 
-# Things that make a call MORE worth broadcasting.
+        def geo_find_place(_text):
+            return None
+
+        def geo_same_area(_a, _b):
+            return False
+
+try:
+    from modules import divisions as _divisions
+except Exception:
+    try:
+        from . import divisions as _divisions
+    except Exception:
+        _divisions = None
+
+
 _WEAPON = re.compile(
     r"\b(gun|guns|firearm|pistol|handgun|revolver|rifle|shotgun|ak|uzi|smg|"
     r"armed|arming|weapon|weapons|knife|knives|blade|machete|switchblade|"
@@ -76,9 +86,23 @@ _FIRE = re.compile(
     r"gas leak|blaze)\b",
     re.I,
 )
+_HOSTAGE_KIDNAP = re.compile(
+    r"\b(hostage|kidnap\w*|abduct\w*|barricad\w*|held (?:at|against)|"
+    r"active shooter|mass shooting|bomb|explosive)\b",
+    re.I,
+)
+_PURSUIT_FLEE = re.compile(
+    r"\b(pursuit|fleeing|fled|running away|foot bail|bailed out|chasing|"
+    r"high speed|evading)\b",
+    re.I,
+)
+_SUSPECT_DESC = re.compile(
+    r"\b(suspect|male|female|wearing|hoodie|mask|masked|ski mask|"
+    r"heading (?:north|south|east|west)|northbound|southbound|eastbound|westbound|"
+    r"plate|license|black|white|red|blue|silver|grey|gray|green)\b",
+    re.I,
+)
 
-# Things that make a call NOT worth broadcasting.
-# Out of character / meta chatter that leaked into the radio feed.
 _OOC = re.compile(
     r"(^|\s)(\(\(|\)\)|//|ooc\b|oocly|\bafk\b|\bbrb\b|\blol\b|\blmao\b|"
     r"\brofl\b|\bwtf\b|\bomg\b|\bidk\b|\bnvm\b|\bxd\b|\bgg\b|\bez\b|"
@@ -87,7 +111,6 @@ _OOC = re.compile(
     r"\breport(?:ed)? (?:a )?player\b|\bban(?:ned)?\b)",
     re.I,
 )
-# Explicit test / prank / cancelled traffic.
 _TEST = re.compile(
     r"\b(this is (?:a|only a) test|just testing|test call|testing testing|"
     r"disregard|dis ?regard|cancel(?:led)? (?:that|the call)|never ?mind|"
@@ -96,7 +119,6 @@ _TEST = re.compile(
     r"prank|joking|just kidding|jk\b|false alarm|code four|code 4)\b",
     re.I,
 )
-# Pure information requests - a dispatcher would not broadcast these.
 _INFO_REQUEST = re.compile(
     r"\b(what (?:time|are your hours)|when (?:do|does) you|are you open|"
     r"how (?:do|can) i (?:get|file|obtain|apply)|where (?:do|can) i "
@@ -106,14 +128,12 @@ _INFO_REQUEST = re.compile(
     r"pay (?:a|my) (?:ticket|fine)|court date|bail|visiting hours)\b",
     re.I,
 )
-# Hang ups and silence.
 _HANGUP = re.compile(
     r"\b(hung up|hangup|hang[- ]?up|caller disconnected|line went dead|"
     r"no (?:answer|response|voice)|silent(?: call)?|open line|dead air|"
     r"abandoned call|dropped (?:the )?call)\b",
     re.I,
 )
-# Animal / quality-of-life items: real, but routine.
 _ROUTINE = re.compile(
     r"\b(cat|kitten|dog|puppy|raccoon|coyote|animal control|"
     r"parking|parked|blocking (?:my|the) driveway|abandoned vehicle|"
@@ -121,7 +141,6 @@ _ROUTINE = re.compile(
     r"lost (?:my )?(?:wallet|phone|keys|dog|cat)|found (?:a )?(?:wallet|phone))\b",
     re.I,
 )
-# Chat noise with no dispatchable content at all.
 _GREETING = re.compile(
     r"^\s*(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|k|yes|no|yeah|yep|"
     r"nope|maybe|sure|cool|nice|good|bye|goodbye|cya|later|copy|roger|"
@@ -141,13 +160,7 @@ _REPEAT_CHAR = re.compile(r"(.)\1{5,}")
 _LETTERS = re.compile(r"[a-z]", re.I)
 
 
-# ---------------------------------------------------------------------------
-# Verdict
-# ---------------------------------------------------------------------------
-
-
 class Verdict:
-    """The brain decision for one candidate flag."""
 
     __slots__ = (
         "broadcast",
@@ -157,6 +170,10 @@ class Verdict:
         "reason",
         "signals",
         "has_location",
+        "is_update",
+        "nearby_units",
+        "division",
+        "station_id",
     )
 
     def __init__(
@@ -168,6 +185,10 @@ class Verdict:
         reason: str,
         signals=None,
         has_location: bool = False,
+        is_update: bool = False,
+        nearby_units=None,
+        division: str | None = None,
+        station_id: str | None = None,
     ) -> None:
         self.broadcast = broadcast
         self.score = score
@@ -176,6 +197,10 @@ class Verdict:
         self.reason = reason
         self.signals = list(signals or [])
         self.has_location = has_location
+        self.is_update = bool(is_update)
+        self.nearby_units = list(nearby_units or [])
+        self.division = division
+        self.station_id = station_id
 
     def __repr__(self) -> str:
         return (
@@ -192,19 +217,18 @@ class Verdict:
             "reason": self.reason,
             "signals": list(self.signals),
             "has_location": self.has_location,
+            "is_update": self.is_update,
+            "nearby_units": list(self.nearby_units),
         }
 
 
-# ---------------------------------------------------------------------------
-# Brain
-# ---------------------------------------------------------------------------
-
 _POSITIVE = (
-    # (name, regex, points, category, is_priority_signal)
-    ("weapon", _WEAPON, 34, "weapons", True),
+    ("hostage", _HOSTAGE_KIDNAP, 42, "high-risk emergency", True),
     ("violence", _VIOLENCE, 36, "violent crime", True),
+    ("weapon", _WEAPON, 34, "weapons", True),
     ("medical", _MEDICAL, 32, "medical", True),
-    ("fire", _FIRE, 26, "fire", True),
+    ("fire", _FIRE, 28, "fire", True),
+    ("pursuit", _PURSUIT_FLEE, 24, "pursuit", True),
     ("in_progress", _IN_PROGRESS, 22, "in progress", True),
     ("property", _PROPERTY, 18, "property crime", False),
     ("traffic", _TRAFFIC, 16, "traffic", False),
@@ -212,7 +236,6 @@ _POSITIVE = (
 )
 
 _NEGATIVE = (
-    # (name, regex, points, reason)
     ("ooc", _OOC, -60, "out-of-character chatter"),
     ("test", _TEST, -70, "test, prank or cancelled call"),
     ("info_request", _INFO_REQUEST, -55, "information request, not an incident"),
@@ -222,13 +245,7 @@ _NEGATIVE = (
 
 
 class Brain:
-    """
-    Scores candidate flags so only real, dispatchable incidents go over the
-    air. Every threshold is configurable under the `brain:` config section.
-    """
 
-    # Flag types that are unit traffic / system events. These are already
-    # scope-filtered upstream and must never be second-guessed here.
     ALWAYS_PASS = frozenset(
         {
             "panic",
@@ -244,9 +261,6 @@ class Brain:
         }
     )
 
-    # Unit traffic bypasses SCORING, but it still needs a PRIORITY. A code six
-    # asking for backup is a Code 3; one asking for an additional unit is a
-    # routine Code 2. These are the words that make a unit's own traffic hot.
     _PRIORITY_HINT = re.compile(
         r"\bback[- ]?up\b|need(?:s|ing)?\s+(?:immediate\s+)?(?:help|assistance)|"
         r"\bcode\s*3\b|\bexpedite\b|shots fired|officer (?:down|needs)|"
@@ -261,26 +275,107 @@ class Brain:
     def __init__(self, cfg: dict | None = None) -> None:
         cfg = cfg or {}
         self.enabled = bool(cfg.get("enabled", True))
-        # Score needed to broadcast a 911 / chat call.
         self.threshold = int(cfg.get("threshold", 18))
-        # Score at or above which the call is treated as a priority.
         self.priority_threshold = int(cfg.get("priority_threshold", 50))
-        # Drop repeats of the same incident within this many seconds.
         self.repeat_window_sec = int(cfg.get("repeat_window_sec", 120))
-        # Require a usable location before broadcasting a routine call.
         self.require_location = bool(cfg.get("require_location", False))
         self.min_letters = int(cfg.get("min_letters", 12))
         self.log_decisions = bool(cfg.get("log_decisions", False))
 
         self._recent: dict = {}
+        self._area_incidents: dict[str, dict] = {}
+        self.units: dict[str, dict] = {}
         self.stats = {
             "evaluated": 0,
             "broadcast": 0,
             "suppressed": 0,
             "priority": 0,
+            "updates": 0,
         }
 
-    # -- helpers ----------------------------------------------------------
+
+    def note_unit_event(self, flag: dict) -> None:
+        if not isinstance(flag, dict):
+            return
+        cs = str(flag.get("callsign") or "").strip()
+        if not cs:
+            return
+        ftype = str(flag.get("type") or "")
+        status_map = {
+            "code6": "Code 6",
+            "code7": "Code 7",
+            "clear": "Available",
+            "eow": "Off Duty",
+            "out_status": f"Out {flag.get('mode', 'to')}",
+            "panic": "PANIC",
+            "cad": "On Duty",
+            "opg": "Busy (OPG)",
+            "radio": "Active",
+        }
+        status = status_map.get(ftype)
+        if not status:
+            return
+        prev = self.units.get(cs, {})
+        loc = (flag.get("location") or "").strip() or prev.get("location", "")
+        district = geo_district_for(loc) if loc else prev.get("district")
+        self.units[cs] = {
+            "callsign": cs,
+            "status": status,
+            "location": loc,
+            "district": district or "",
+            "available": ftype == "clear",
+            "updated": time.time(),
+        }
+
+    def nearby_units(self, location: str | None, max_age_sec: float = 900.0) -> list[str]:
+        if not location or not self.units:
+            return []
+        now = time.time()
+        matches: list[str] = []
+        for cs, info in self.units.items():
+            if info.get("status") in ("Off Duty", "Code 7"):
+                continue
+            if (now - float(info.get("updated", 0))) > max_age_sec:
+                continue
+            if info.get("location") and geo_same_area(location, info["location"]):
+                matches.append(cs)
+        return matches
+
+    def _check_area_update(
+        self, location: str, signals: list[str], score: int, priority: bool
+    ) -> tuple[bool, bool]:
+        if not location or self.repeat_window_sec <= 0:
+            return False, False
+        now = time.time()
+        area_key = re.sub(r"[^a-z0-9]", "", location.lower())
+        if not area_key:
+            return False, False
+        if len(self._area_incidents) > 128:
+            cutoff = now - self.repeat_window_sec
+            for k in [k for k, v in self._area_incidents.items() if v["ts"] < cutoff]:
+                self._area_incidents.pop(k, None)
+
+        prev = self._area_incidents.get(area_key)
+        sig_set = set(signals)
+        hot_sigs = {"weapon", "violence", "medical", "fire", "hostage", "pursuit"}
+        if prev is not None and (now - prev["ts"]) < self.repeat_window_sec:
+            new_hot = (sig_set & hot_sigs) - prev["signals"]
+            escalated = (priority and not prev["priority"]) or bool(new_hot) or (score >= prev["score"] + 20)
+            if escalated:
+                prev["signals"] |= sig_set
+                prev["priority"] = prev["priority"] or priority
+                prev["score"] = max(prev["score"], score)
+                prev["ts"] = now
+                return False, True
+            return False, False
+        self._area_incidents[area_key] = {
+            "ts": now,
+            "signals": set(sig_set),
+            "priority": priority,
+            "score": score,
+        }
+        return False, False
+
 
     @staticmethod
     def _text_of(flag) -> str:
@@ -303,11 +398,9 @@ class Brain:
         return ""
 
     def _is_repeat(self, key: str) -> bool:
-        """Same incident already broadcast very recently?"""
         if not key or self.repeat_window_sec <= 0:
             return False
         now = time.time()
-        # Opportunistic prune so the dict cannot grow without bound.
         if len(self._recent) > 256:
             cutoff = now - self.repeat_window_sec
             for k in [k for k, t in self._recent.items() if t < cutoff]:
@@ -324,42 +417,61 @@ class Brain:
         words = [w for w in base.split() if len(w) > 3]
         return " ".join(sorted(set(words))[:8]) + "|" + (location or "").lower()
 
-    # -- main entry point -------------------------------------------------
 
     def evaluate(self, flag) -> Verdict:
-        """Decide whether this candidate should be broadcast."""
         self.stats["evaluated"] += 1
 
         ftype = flag.get("type") if isinstance(flag, dict) else None
         text = self._text_of(flag)
         location = self._location_of(flag)
+        if not location and text:
+            inferred = geo_find_place(text)
+            if inferred:
+                location = inferred
         has_loc = bool(location) or bool(_LOC_HINT.search(text))
 
-        # Unit traffic and system events bypass scoring entirely: the flagger
-        # already applied the operator scope rules to them.
+        if isinstance(flag, dict) and flag.get("callsign"):
+            self.note_unit_event(flag)
+
         if not self.enabled or (ftype in self.ALWAYS_PASS):
-            # Always broadcast, but still work out whether it is priority.
-            # The flagger sets "priority"/"needs" on a code six; anything else
-            # is judged on its wording.
             prio = False
             if isinstance(flag, dict):
                 prio = bool(flag.get("priority"))
+                if ftype == "panic":
+                    prio = True
                 if str(flag.get("needs") or "").lower() == "backup":
                     prio = True
             if not prio and self._PRIORITY_HINT.search(text):
                 prio = True
+            near = self.nearby_units(location) if ftype == "alarm" else []
+            div_name, stn_id = None, None
+            if ftype == "alarm" and _divisions is not None:
+                allow_div, div_reason, div_info = _divisions.should_receive_call(
+                    location, is_priority=prio, is_panic=False
+                )
+                if div_info:
+                    div_name = div_info.get("name")
+                    stn_id = div_info.get("station_id")
+                if not allow_div:
+                    return self._suppress(div_reason, has_loc, 100, "alarm", ["patrol_filter"])
+            elif _divisions is not None and location:
+                div_info = _divisions.division_for_location(location)
+                if div_info:
+                    div_name = div_info.get("name")
+                    stn_id = div_info.get("station_id")
             v = Verdict(
                 True, 100, prio, ftype or "unit traffic",
                 "bypass: unit/system traffic" if self.enabled else "brain disabled",
                 has_location=has_loc,
+                nearby_units=near,
+                division=div_name,
+                station_id=stn_id,
             )
             self.stats["broadcast"] += 1
+            if prio:
+                self.stats["priority"] += 1
             return v
 
-        # Unit radio traffic phrased in plain language. The flagger already
-        # graded it with the intent reader, so trust that grade instead of
-        # re-reading the line with the 911-call lexicon, which knows nothing
-        # about "roll backup" and scored these at 0.
         if ftype == "radio" and isinstance(flag, dict):
             sense = flag.get("intent")
             if isinstance(sense, dict) and sense.get("actionable"):
@@ -384,7 +496,6 @@ class Brain:
         if not text.strip():
             return self._suppress("empty message", has_loc)
 
-        # Obvious junk: greetings, keysmash, letterless spam.
         if _GREETING.match(text.strip()):
             return self._suppress("acknowledgement / greeting only", has_loc)
         if _REPEAT_CHAR.search(text):
@@ -415,18 +526,18 @@ class Brain:
                 signals.append(name)
                 blockers.append(reason)
 
-        # A stated location is corroborating evidence that this is a real call.
         if has_loc:
             score += 10
             signals.append("location")
 
-        # Longer, detailed reports are more likely to be genuine.
         letters = len(_LETTERS.findall(text))
         if letters >= 60:
             score += 6
             signals.append("detailed")
+        if _SUSPECT_DESC.search(text):
+            score += 5
+            signals.append("description")
 
-        # Hard blocks: an explicit cancel/test/OOC marker beats any keyword.
         if blockers and score < self.threshold:
             return self._suppress(blockers[0], has_loc, score, category, signals)
 
@@ -441,19 +552,38 @@ class Brain:
                 "no usable location", has_loc, score, category, signals
             )
 
-        if self._is_repeat(self._repeat_key(text, location)):
+        priority = priority_signal and score >= self.priority_threshold
+
+        div_name, stn_id = None, None
+        if _divisions is not None:
+            allow_div, div_reason, div_info = _divisions.should_receive_call(
+                location, is_priority=priority, is_panic=False
+            )
+            if div_info:
+                div_name = div_info.get("name")
+                stn_id = div_info.get("station_id")
+            if not allow_div:
+                return self._suppress(div_reason, has_loc, score, category, signals + ["patrol_filter"])
+
+        _, is_update = self._check_area_update(location, signals, score, priority)
+
+        if not is_update and self._is_repeat(self._repeat_key(text, location)):
             return self._suppress(
                 "duplicate of a call already broadcast",
                 has_loc, score, category, signals,
             )
 
-        priority = priority_signal and score >= self.priority_threshold
+        near = self.nearby_units(location)
         self.stats["broadcast"] += 1
         if priority:
             self.stats["priority"] += 1
+        if is_update:
+            self.stats["updates"] += 1
         return Verdict(
             True, score, priority, category,
-            "score %d" % score, signals, has_loc,
+            ("escalating update (score %d)" % score) if is_update else ("score %d" % score),
+            signals, has_loc, is_update=is_update, nearby_units=near,
+            division=div_name, station_id=stn_id,
         )
 
     def _suppress(

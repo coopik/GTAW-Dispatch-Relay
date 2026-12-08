@@ -13,7 +13,7 @@ from datetime import datetime
 import numpy as np
 import yaml
 
-from modules import app_paths
+from modules import app_paths, divisions, geo
 from modules.hotkeys import HotkeyManager
 from modules.file_watcher import (
     FileWatcher,
@@ -174,9 +174,13 @@ class DispatchRelay:
         self.input_preview: deque = deque(maxlen=40)
 
         _flag_cfg = dict(cfg.get("flagging", {}) or {})
-        _flag_cfg["own_callsigns"] = (cfg.get("location", {}) or {}).get("callsigns", [])
+        _own_cs = (cfg.get("location", {}) or {}).get("callsigns", [])
+        _flag_cfg["own_callsigns"] = _own_cs
         _flag_cfg["mdc_lookup"] = cfg.get("mdc_lookup", {}) or {}
+        divisions.configure(cfg.get("divisions", {}) or {}, own_callsigns=_own_cs)
+        geo.configure(cfg.get("geo", {}) or {})
         self.flagger = Flagger(_flag_cfg)
+        self.brain = Brain(cfg.get("brain", {}) or {})
         self.radiofx = RadioFX(cfg.get("radiofx", {}))
         self.player = AudioPlayer(cfg.get("playback", {}))
         self.llm = LLMProcessor(cfg.get("llm", {}))
@@ -197,6 +201,7 @@ class DispatchRelay:
         self.tts: TTSEngine | None = None
         self.watcher: FileWatcher | None = None
         self.capture: CaptureEngine | None = None
+        self._preview_cache: dict[tuple, tuple[np.ndarray, int]] = {}
 
         self._synth_q: "queue.Queue" = queue.Queue(maxsize=32)
         self._synth_thread = threading.Thread(target=self._synth_worker, daemon=True)
@@ -230,13 +235,26 @@ class DispatchRelay:
                 except Exception:
                     pass
 
-    def report_bug(self, message: str, contact: str = "") -> tuple[bool, str]:
+    def report_bug(
+        self,
+        message: str,
+        contact: str = "",
+        category: str = "Bug Report",
+        severity: str = "Normal",
+        diagnostics: str = "",
+    ) -> tuple[bool, str]:
         try:
-            return self.reporter.report_bug(message, contact)
+            return self.reporter.report_bug(
+                message,
+                contact=contact,
+                category=category,
+                severity=severity,
+                diagnostics=diagnostics,
+            )
         except Exception as e:
             return False, f"Could not send report: {e}"
 
-    def _speak_text(self, text: str, summary: str = "", alert: bool = True) -> None:
+    def _speak_text(self, text: str, summary: str = "", alert: bool = True, force_play: bool = False) -> None:
         if not text or not text.strip():
             return
         text = spell_plates(strip_ten_codes(text))
@@ -246,10 +264,13 @@ class DispatchRelay:
                 "time": datetime.now().strftime("%H:%M:%S"),
                 "raw": summary or "[MDC]",
                 "dispatch": text,
+                "type": "mdc",
+                "priority": False,
+                "skipped": False,
             }
         )
         try:
-            self._synth_q.put_nowait((text, alert))
+            self._synth_q.put_nowait((text, alert, None, force_play))
         except queue.Full:
             self._log("Synth queue full -- dropped an MDC response.")
 
@@ -304,15 +325,12 @@ class DispatchRelay:
         return self._capture_mode() not in ("off", "no", "false", "0")
 
     def _start_capture(self) -> None:
-        """Read FiveM's chat straight out of the game, if we can."""
         if not self._capture_enabled():
             return
         if self.capture is None:
             try:
                 self.capture = CaptureEngine(
                     self._input_cfg(),
-                    # Capture messages are status, not app crashes - keep them out
-                    # of the automatic bug reporter.
                     log=lambda m: self._log(m, report=False),
                 )
             except Exception as e:
@@ -332,7 +350,6 @@ class DispatchRelay:
                 pass
 
     def clear_chat_log(self) -> str:
-        """Wipe the in-app chat view, and the session file when it is ours."""
         try:
             self.input_preview.clear()
         except Exception:
@@ -349,7 +366,6 @@ class DispatchRelay:
             except OSError as e:
                 self._log(f"Could not clear the chat log: {e}")
                 return "error"
-            # The watcher sees the file shrink and resyncs on its own.
             self._log("Chat log cleared - starting fresh.")
             return "cleared"
         self._log("Chat view cleared. The log file belongs to another app, so it "
@@ -357,7 +373,6 @@ class DispatchRelay:
         return "view"
 
     def effective_chat_path(self) -> str:
-        """Live capture while the game is up, otherwise whatever log file we have."""
         cap = self.capture
         if cap is not None and self._capture_enabled():
             if cap.attached:
@@ -434,9 +449,36 @@ class DispatchRelay:
         self._loop_thread = threading.Thread(target=self._loop, daemon=True)
         self._loop_thread.start()
         if getattr(self.flagger, "callsigns_unset", False):
-            self._log("No call signs set, so every unit gets answered. Set "
-                      "Settings > Your call signs to answer only yours.")
+            if getattr(self.flagger, "require_callsigns", False):
+                self._log("No call signs set (strict mode ON), so 'own'-scoped traffic "
+                          "will be ignored. Set Settings > Your call signs.")
+            else:
+                self._log("No call signs set, so every unit gets answered. Set "
+                          "Settings > Your call signs to answer only yours.")
         self._log("Started.")
+
+    def flush_audio(self) -> None:
+        self._drain_synth_queue()
+        self.player.flush()
+        self._log("Audio queue cleared.")
+
+    def stats(self) -> dict:
+        bs = dict(getattr(self.brain, "stats", {}) or {})
+        units = dict(getattr(self.brain, "units", {}) or {})
+        cap = self.capture
+        return {
+            "running": self.is_running(),
+            "playing": self.player.is_playing(),
+            "queue": self.player.pending() + self._synth_q.qsize(),
+            "evaluated": int(bs.get("evaluated", 0)),
+            "broadcast": int(bs.get("broadcast", 0)),
+            "suppressed": int(bs.get("suppressed", 0)),
+            "priority": int(bs.get("priority", 0)),
+            "updates": int(bs.get("updates", 0)),
+            "units": units,
+            "capture_attached": bool(cap is not None and cap.attached),
+            "capture_lines": int(getattr(cap, "lines_written", 0)) if cap else 0,
+        }
 
     def stop(self) -> None:
         if self._running.is_set():
@@ -475,8 +517,6 @@ class DispatchRelay:
         watched_path = ""
         next_check = 0.0
         while self._running.is_set():
-            # The source can change under us: live capture takes over the moment
-            # FiveM appears, and hands back to the log file when it closes.
             if time.time() >= next_check:
                 next_check = time.time() + 2.0
                 desired = self.effective_chat_path()
@@ -568,8 +608,10 @@ class DispatchRelay:
             return f"[OUT {mode}] {cs} @ {loc}"
         if flag.get("type") == "alarm":
             kind = flag.get("alarm") or "property"
+            model = flag.get("model")
             loc = flag.get("location") or "unknown"
-            return f"[ALARM] {kind} @ {loc}"
+            what = f"{kind} ({model})" if model else kind
+            return f"[ALARM] {what} @ {loc}"
         if flag.get("type") == "mdc":
             cs = flag.get("callsign") or "unit"
             return f"[MDC {flag.get('lookup', '?')}] {cs}: {flag.get('target', '')}"
@@ -579,13 +621,11 @@ class DispatchRelay:
             return prefix + flag.get("body", "")
         return flag.get("body", "")
 
-    def _handle_flag(self, flag: dict) -> None:
+    def _handle_flag(self, flag: dict, force_play: bool = False) -> None:
         summary = self._summary(flag)
+        ftype = flag.get("type", "chat") if isinstance(flag, dict) else "chat"
         self._log(f"FLAGGED: {summary}")
 
-        # The brain decides what actually deserves radio traffic. Unit traffic
-        # (code 6, panic, CAD, ...) bypasses it, because the flagger already
-        # applied the operator's scope rules to those.
         verdict = None
         if getattr(self, "brain", None) is not None:
             try:
@@ -600,17 +640,38 @@ class DispatchRelay:
                     "time": datetime.now().strftime("%H:%M:%S"),
                     "raw": summary,
                     "dispatch": f"(skipped: {verdict.reason})",
+                    "type": ftype,
+                    "priority": False,
+                    "skipped": True,
+                    "reason": verdict.reason,
                 }
             )
             return
 
         if isinstance(flag, dict) and flag.get("type") == "mdc":
-            # _speak_text; they do not go through the 911 verify/AI path.
             try:
                 self.mdc.handle(flag)
             except Exception as e:
                 self._log(f"MDC error: {e}")
             return
+
+        if isinstance(flag, dict) and verdict is not None:
+            if verdict.is_update:
+                flag = dict(flag, is_update=True)
+            if verdict.division:
+                flag = dict(flag, division=verdict.division, station_id=verdict.station_id)
+            if verdict.nearby_units:
+                own = set(getattr(self.flagger, "own_callsigns", []) or [])
+                if own:
+                    near = [
+                        u for u in verdict.nearby_units
+                        if self.flagger._norm_callsign(u) in own
+                    ]
+                else:
+                    near = verdict.nearby_units
+                if near:
+                    flag = dict(flag, nearby_units=near)
+
         try:
             dispatch = self.llm.process(flag)
         except Exception as e:
@@ -623,45 +684,48 @@ class DispatchRelay:
                     "time": datetime.now().strftime("%H:%M:%S"),
                     "raw": summary,
                     "dispatch": "(skipped: non-emergency)",
+                    "type": ftype,
+                    "priority": False,
+                    "skipped": True,
+                    "reason": "non-emergency",
                 }
             )
             return
-        # Decide the priority from the dispatch BEFORE any scrubbing, then
-        # carry that decision to the alert instead of re-guessing it later.
         try:
             from modules.llm import dispatch_priority
             priority = dispatch_priority(dispatch)
         except Exception:
             priority = None
+        if priority is None and verdict is not None:
+            priority = bool(verdict.priority)
         dispatch = spell_plates(strip_ten_codes(dispatch))
         self._log(
             f"DISPATCH: {dispatch}  [priority={priority}]"
             if self.cfg.get("ui", {}).get("debug")
             else f"DISPATCH: {dispatch}"
         )
+        loc_for_rd = (flag.get("location") if isinstance(flag, dict) else None) or ""
+        rd_code = geo.rd_for(loc_for_rd) if loc_for_rd else ""
         self.recent.appendleft(
             {
                 "time": datetime.now().strftime("%H:%M:%S"),
                 "raw": summary,
                 "dispatch": dispatch,
+                "type": ftype,
+                "priority": bool(priority),
+                "skipped": False,
+                "is_update": bool(verdict.is_update) if verdict else False,
+                "division": verdict.division if verdict else None,
+                "station_id": verdict.station_id if verdict else None,
+                "rd": rd_code,
             }
         )
         try:
-            self._synth_q.put_nowait((dispatch, True, priority))
+            self._synth_q.put_nowait((dispatch, True, priority, force_play))
         except queue.Full:
             self._log("Synth queue full -- dropped a call.")
 
     def _is_priority(self, text: str, priority=None) -> bool:
-        """
-        Priority is decided ONCE, when the dispatch is built, and handed to us
-        as `priority`. We only fall back to reading the stated code out of the
-        text when no decision was passed in (e.g. a legacy 2-tuple queue item).
-
-        The old version also ran modules.llm._HIGH_RISK over the finished
-        speech. That regex matches 'burglary', 'fire', 'crash', 'threat' and
-        more, so ordinary Code 2 property calls were treated as priorities and
-        the alert tone played on them. That fallback is gone on purpose.
-        """
         if priority is not None:
             return bool(priority)
         try:
@@ -669,7 +733,6 @@ class DispatchRelay:
             decided = dispatch_priority(text)
         except Exception:
             decided = None
-        # Unknown => not a priority, so "priorities only" stays quiet.
         return bool(decided)
 
     def _should_alert(self, text: str, priority=None) -> bool:
@@ -694,8 +757,89 @@ class DispatchRelay:
         except Exception as e:
             self._log(f"Init error: {e}")
             return
-        self._running.set()
-        self._handle_flag(sample)
+        self._handle_flag(sample, force_play=True)
+
+    def preview_radio_profile(
+        self,
+        radiofx_cfg: dict | None = None,
+        playback_cfg: dict | None = None,
+        include_alert: bool = True,
+    ) -> None:
+        try:
+            self._ensure_pipeline()
+        except Exception as e:
+            self._log(f"Preview init error: {e}")
+            return
+        tts_cfg = self.cfg.get("tts", {}) or {}
+        prov = str(tts_cfg.get("provider", "edge"))
+        if prov == "elevenlabs":
+            el = tts_cfg.get("elevenlabs", {}) or {}
+            cache_key = (prov, el.get("voice_id", ""), el.get("model_id", "eleven_v4"))
+        elif prov == "google":
+            gc = tts_cfg.get("google", {}) or {}
+            cache_key = (prov, gc.get("voice_name", ""), gc.get("language_code", "en-US"))
+        elif prov == "edge":
+            ec = tts_cfg.get("edge", {}) or {}
+            cache_key = (prov, ec.get("voice", ""), ec.get("rate", "+0%"))
+        else:
+            cache_key = (prov,)
+
+        cached = self._preview_cache.get(cache_key)
+        if cached is None:
+            sample_text = (
+                "All West Valley units, two Lincoln forty-one is code six at "
+                "Del Perro Freeway, Del Perro Freeway. R D, twenty-four twelve."
+            )
+            samples, sr = self.tts.synthesize(sample_text)
+            cached = (samples, sr)
+            self._preview_cache[cache_key] = cached
+        else:
+            samples, sr = cached
+
+        fx = RadioFX(radiofx_cfg if radiofx_cfg is not None else (self.cfg.get("radiofx") or {}))
+        out, out_sr = fx.apply(samples.copy(), sr)
+        if include_alert and self.alert.available():
+            out = self.alert.prepend(out, out_sr)
+        if playback_cfg:
+            self.player.update_config(playback_cfg)
+        self.player.flush()
+        self.player.enqueue(out, out_sr)
+
+    def simulate_line(self, raw_text: str, speak: bool = True) -> list[dict]:
+        lines = [ln for ln in str(raw_text or "").splitlines() if ln.strip()]
+        if not lines:
+            return []
+        try:
+            if speak:
+                self._ensure_pipeline()
+        except Exception as e:
+            self._log(f"Init error: {e}")
+            return []
+        self._note_input(lines)
+        flags = self.flagger.process(strip_timestamps(lines))
+        if not flags:
+            self._log(f"TEST: Nothing flagged for: {lines[0][:90]}")
+            return []
+        for flag in flags:
+            if speak:
+                self._handle_flag(flag, force_play=True)
+            else:
+                summary = self._summary(flag)
+                self._log(f"TEST FLAGGED: {summary}")
+        return flags
+
+    def replay_dispatch(self, text: str, priority: bool = False) -> None:
+        if not text or not text.strip():
+            return
+        try:
+            self._ensure_pipeline()
+        except Exception as e:
+            self._log(f"Init error: {e}")
+            return
+        try:
+            self._synth_q.put_nowait((text, True, priority, True))
+        except queue.Full:
+            self._log("Synth queue full -- could not replay.")
 
     def _synth_worker(self) -> None:
         while True:
@@ -704,8 +848,11 @@ class DispatchRelay:
                 if item is None:
                     break
                 priority = None
+                force_play = False
                 if isinstance(item, tuple):
-                    if len(item) >= 3:
+                    if len(item) >= 4:
+                        text, alert_ok, priority, force_play = item[0], item[1], item[2], bool(item[3])
+                    elif len(item) >= 3:
                         text, alert_ok, priority = item[0], item[1], item[2]
                     else:
                         text, alert_ok = item[0], item[1]
@@ -717,7 +864,7 @@ class DispatchRelay:
                 samples, sr = self.radiofx.apply(samples, sr)
                 if alert_ok and self._should_alert(text, priority):
                     samples = self.alert.prepend(samples, sr)
-                if not self._running.is_set():
+                if not force_play and not self._running.is_set():
                     continue
                 if not self.player.enqueue(samples, sr):
                     self._log("Playback queue full -- dropped a call.")
@@ -728,11 +875,17 @@ class DispatchRelay:
 
     def apply_config(self) -> None:
         _flag_cfg = dict(self.cfg.get("flagging", {}) or {})
-        _flag_cfg["own_callsigns"] = (self.cfg.get("location", {}) or {}).get("callsigns", [])
+        _own_cs = (self.cfg.get("location", {}) or {}).get("callsigns", [])
+        _flag_cfg["own_callsigns"] = _own_cs
         _flag_cfg["mdc_lookup"] = self.cfg.get("mdc_lookup", {}) or {}
+        divisions.configure(self.cfg.get("divisions", {}) or {}, own_callsigns=_own_cs)
+        geo.configure(self.cfg.get("geo", {}) or {})
         self.flagger = Flagger(_flag_cfg)
+        prev_units = dict(getattr(self.brain, "units", {}) or {})
         self.brain = Brain(self.cfg.get("brain", {}) or {})
+        self.brain.units.update(prev_units)
         self.radiofx = RadioFX(self.cfg.get("radiofx", {}))
+        self.player.update_config(self.cfg.get("playback", {}))
         self.llm = LLMProcessor(self.cfg.get("llm", {}))
         self.alert = AlertSound(self.cfg.get("alert", {}), base_dir=SCRIPT_DIR)
         self.reporter = Reporter(
@@ -763,7 +916,7 @@ class DispatchRelay:
         except Exception:
             pass
         self.apply_hotkeys()
-        self._log("Settings applied. (Playback device / volume changes take effect on restart.)")
+        self._log("Settings applied live.")
 
     def apply_hotkeys(self) -> None:
         hk = self.cfg.get("hotkeys", {}) or {}

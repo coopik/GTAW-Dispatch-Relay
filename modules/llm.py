@@ -7,45 +7,74 @@ import re
 
 import requests
 
-# Street/district gazetteer with typo correction and RD numbers. Imported
-# defensively so the app still runs if the module is missing from a build.
-try:  # normal package import
+try:
     from modules.geo import (
+        find_place_in_text as geo_find_place_in_text,
         resolve_location as geo_resolve_location,
         rd_phrase as geo_rd_phrase,
     )
-except Exception:  # pragma: no cover
-    try:  # relative import (frozen builds)
+except Exception:
+    try:
         from .geo import (
+            find_place_in_text as geo_find_place_in_text,
             resolve_location as geo_resolve_location,
             rd_phrase as geo_rd_phrase,
         )
     except Exception:
+        def geo_find_place_in_text(_raw):
+            return None
+
         def geo_resolve_location(_raw):
             return None
 
         def geo_rd_phrase(_location):
             return ""
 
-# Real LAPD RTOs say the location twice for clarity over a noisy radio
-# ("at Hawick and Spanish, Hawick and Spanish"). That is deliberate realism,
-# not a bug, so it is ON by default. Set llm.repeat_location: false in
-# config.yaml if you prefer the address stated once.
+try:
+    from modules.vehicles import find_model as vehicles_find_model
+    from modules.vehicles import format_vehicle_name
+except Exception:
+    try:
+        from .vehicles import find_model as vehicles_find_model
+        from .vehicles import format_vehicle_name
+    except Exception:
+        def vehicles_find_model(_raw):
+            return None
+
+        def format_vehicle_name(raw):
+            return raw
+
+try:
+    from modules import divisions as _divisions
+except Exception:
+    try:
+        from . import divisions as _divisions
+    except Exception:
+        _divisions = None
+
+
+def _division_opening(location: str | None, division: str | None = None, is_update: bool = False) -> str:
+    div_name = division
+    if not div_name and location and _divisions is not None:
+        try:
+            d = _divisions.division_for_location(location)
+            if d:
+                div_name = d.get("name")
+        except Exception:
+            pass
+    announce = bool(_divisions is not None and _divisions.manager().enabled and _divisions.manager().announce_division)
+    units_str = f"All {div_name} units" if (announce and div_name) else "All units"
+    return f"{units_str}, update on the call," if is_update else f"{units_str},"
+
 _REPEAT_LOCATION = True
 
 
 def set_repeat_location(enabled: bool) -> None:
-    """Enable/disable the LAPD-style location repeat used by build_callout."""
     global _REPEAT_LOCATION
     _REPEAT_LOCATION = bool(enabled)
 
 
 def _repeat_for_air(loc: str) -> str:
-    """Apply the LAPD double-call to a location before it is read on the air.
-
-    NOTE: do not rename this to _spoken_location - that name is already taken
-    by an unrelated helper further down this module.
-    """
     return f"{loc}, {loc}" if _REPEAT_LOCATION else loc
 
 _INCIDENTS: list[tuple[str, str]] = [
@@ -239,14 +268,8 @@ def _incident_last4(incident) -> str:
     return digits[-4:] if digits else ""
 
 
-# --- Explicit priority ------------------------------------------------------
-# Every call-out ends with an explicit "Code 3" or "Code 2". The alert used to
-# be decided by re-scanning the finished speech with _HIGH_RISK, which matches
-# words like "burglary", "fire" or "crash" even on a cold Code 2 report - so
-# "priorities only" alerted on ordinary calls. Read the stated code instead.
 _CODE3_TOKEN_RE = re.compile(r"\bcode\s*(?:3|three)\b", re.I)
 _CODE2_TOKEN_RE = re.compile(r"\bcode\s*(?:2|two)\b", re.I)
-# Unambiguous "drop everything" phrases that outrank a stated code.
 _OVERRIDE_PRIORITY_RE = re.compile(
     r"\bshots?\s+fired\b|\bofficer\s+(?:down|needs?\s+help)\b|"
     r"\bin\s+distress\b|\bpanic\s+(?:button|alarm)\b|\b998\b|\b999\b|"
@@ -256,18 +279,10 @@ _OVERRIDE_PRIORITY_RE = re.compile(
 
 
 def dispatch_priority(text: str):
-    """
-    Was this dispatch broadcast as a priority?
-
-    Returns True (priority), False (routine) or None (no code stated).
-    Callers decide what None means; the alert treats it as NOT a priority so
-    "priorities only" can never fire on an unclassified line.
-    """
     if not text:
         return None
     if _OVERRIDE_PRIORITY_RE.search(text):
         return True
-    # Check Code 3 first: "Code 3" wins if both somehow appear.
     if _CODE3_TOKEN_RE.search(text):
         return True
     if _CODE2_TOKEN_RE.search(text):
@@ -472,20 +487,12 @@ _RADIO_PRONOUN_SUBS = [
 
 
 def _to_unit_voice(text: str) -> str:
-    """Flip the unit's first person into second person.
-
-    A unit says "requesting an OPG tow to my location"; dispatch has to answer
-    "...en route to your location". Repeating "my location" makes dispatch sound
-    like it is asking for its own tow truck.
-    """
     out = _normalize_apostrophes(text or "")
     for pat, repl in _RADIO_PRONOUN_SUBS:
         out = re.sub(pat, repl, out, flags=re.I)
     return re.sub(r"\s+", " ", out).strip()
 
 
-# Belt and braces for the AI path: dispatch has no legitimate reason to say
-# "my location", so scrub it even if the model parrots the transmission.
 _DISPATCH_FIRST_PERSON_SUBS = [
     (r"\bto\s+my\b", "to your"),
     (r"\bat\s+my\b", "at your"),
@@ -545,11 +552,34 @@ def _incident_label(incident_phrase: str | None) -> str:
     return re.sub(r"^(?:a|an)\s+", "", incident_phrase).strip()
 
 
+_WEAPON_ADVISORY_RE = re.compile(
+    r"\b(gun|firearm|pistol|handgun|revolver|rifle|shotgun|ak|smg|uzi|"
+    r"knife|machete|blade)\b",
+    re.I,
+)
+
+
+def _weapon_caution(text: str, incident_phrase: str | None) -> str:
+    m = _WEAPON_ADVISORY_RE.search(text or "")
+    if not m:
+        return ""
+    inc = (incident_phrase or "").lower()
+    if any(w in inc for w in ("armed", "deadly weapon", "shots fired", "firearm", "brandishing")):
+        return ""
+    weapon = m.group(1).lower()
+    if weapon in ("knife", "machete", "blade"):
+        return "Advise caution, suspect armed with a bladed weapon."
+    return "Advise caution, possible firearm involved."
+
+
 def build_callout(
     situation_text: str,
     location: str | None = None,
     incident: str | None = None,
     tac: bool = False,
+    is_update: bool = False,
+    nearby_units: list[str] | None = None,
+    division: str | None = None,
 ) -> str:
     t = _strip_phone(_clean_ocr(situation_text))
     if not t:
@@ -560,10 +590,12 @@ def build_callout(
     loc = _usable_location(location) if location else None
     if not loc:
         loc = _extract_location(t)
+    if not loc:
+        try:
+            loc = geo_find_place_in_text(t)
+        except Exception:
+            loc = None
 
-    # Correct caller typos against the GTA V gazetteer before anything is
-    # spoken, e.g. "Little Soeul" -> "Little Seoul", "Vinwood Blvd" ->
-    # "Vinewood Boulevard". Also gives us a stable RD for the location.
     rd_phrase = ""
     if loc:
         try:
@@ -584,25 +616,26 @@ def build_callout(
     last4 = _incident_last4(incident)
     sec = _incident_number(incident_phrase)
     label = _incident_label(incident_phrase)
-    # LAPD repeats the address for clarity over the radio. Controlled by
-    # llm.repeat_location (default true).
     spoken_loc = _repeat_for_air(loc) if loc else None
     where = f"at {spoken_loc}" if loc else None
+    lead_in = _division_opening(loc, division=division, is_update=is_update)
 
     if sec:
-        head = f"All units, {label} {where}." if where else f"All units, {label}. Be advised, {_CAD_FALLBACK}."
+        head = f"{lead_in} {label} {where}." if where else f"{lead_in} {label}. Be advised, {_CAD_FALLBACK}."
     elif incident_phrase:
-        head = f"All units, we have {incident_phrase} {where}." if where else f"All units, we have {incident_phrase}. Be advised, {_CAD_FALLBACK}."
+        head = f"{lead_in} we have {incident_phrase} {where}." if where else f"{lead_in} we have {incident_phrase}. Be advised, {_CAD_FALLBACK}."
     else:
-        head = f"All units, respond to {spoken_loc}." if where else f"All units, be advised. {_CAD_FALLBACK.capitalize()}."
+        head = f"{lead_in} respond to {spoken_loc}." if where else f"{lead_in} be advised. {_CAD_FALLBACK.capitalize()}."
 
     parts = [head]
     if narrative:
-        parts.append(f"{_next_rp_lead()} {narrative}.")
+        lead = "Additional RP advises" if is_update else _next_rp_lead()
+        parts.append(f"{lead} {narrative}.")
+    caution = _weapon_caution(low, incident_phrase)
+    if caution:
+        parts.append(caution)
     if incident_phrase in _EMS_PHRASES:
         parts.append("Requesting a rescue ambulance.")
-    # Real LAPD broadcasts close with the incident number and the RD, in that
-    # order: "... Incident 171 in RD 193."
     if last4:
         parts.append(f"Incident {_spell_digits(last4)}.")
     if rd_phrase:
@@ -610,29 +643,36 @@ def build_callout(
     parts.append(f"{code_str}.")
     if tac and code == "Code 3" and _PRIORITY.search(f"{low} {incident_phrase or ''}"):
         parts.append("Refer to TAC-1.")
-    parts.append(closing)
+    if nearby_units:
+        spoken_units = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
+        if spoken_units:
+            parts.append(unit_area_line(spoken_units, code == "Code 3"))
+        else:
+            parts.append(closing)
+    else:
+        parts.append(closing)
     return " ".join(p for p in parts if p).strip()
 
 
-def lapd_callout(text: str) -> str:
+def lspd_callout(text: str) -> str:
     return build_callout(text, None, None)
 
 
-_LAPD_PHONETIC_RULE = (
-    "PHONETIC ALPHABET - CRITICAL: use the LAPD / APCO police alphabet ONLY, "
+_LSPD_PHONETIC_RULE = (
+    "PHONETIC ALPHABET - CRITICAL: use the LSPD / APCO police alphabet ONLY, "
     "NEVER the NATO / military one. The letters are: A Adam, B Boy, C Charles, "
     "D David, E Edward, F Frank, G George, H Henry, I Ida, J John, K King, "
     "L Lincoln, M Mary, N Nora, O Ocean, P Paul, Q Queen, R Robert, S Sam, "
     "T Tom, U Union, V Victor, W William, X X-ray, Y Young, Z Zebra. NEVER say "
     "Alpha, Bravo, Charlie, Delta, Foxtrot, Tango, Uniform, Lima, Whiskey, or "
     "any other NATO word. Spell call signs and plates this way and read digits "
-    "plainly: call sign 25T15 is 'twenty-five Tom fifteen'; plate ULX103 is "
+    "plainly: call sign 2L41 is 'two Lincoln forty-one'; plate ULX103 is "
     "'Union Lincoln X-ray, one zero three'."
 )
 
 
 _MDC_PROMPT = (
-    "You are an LAPD radio dispatcher (RTO) on a GTA World roleplay server. A "
+    "You are an LSPD radio dispatcher (RTO) on a GTA World roleplay server. A "
     "field unit has asked you to run a name (code ten / wants check) or a "
     "vehicle plate through the MDC, and you are given the STRUCTURED RESULT of "
     "that lookup. Read it back over the air as ONE short, natural, professional "
@@ -640,7 +680,7 @@ _MDC_PROMPT = (
     "\n"
     "RULES:\n"
     "- Address the requesting unit by call sign if provided, e.g. 'Copy, "
-    "twenty-five Tom fifteen, ...'. Spell call signs phonetically.\n"
+    "two Lincoln forty-one, ...'. Spell call signs phonetically.\n"
     "- The unit already told you the name or plate, so DO NOT parrot it back as "
     "if it were news (never say 'that comes back to <the exact name they gave>'). "
     "Lead with the FINDINGS.\n"
@@ -663,14 +703,14 @@ _MDC_PROMPT = (
     "warrants, vehicles, arrests, or flags that aren't in the data.\n"
     "- Do NOT read the person's age, fingerprints, DNA, phones, residences, or "
     "purchase history. AGE is NOT criminal points.\n"
-    "\n" + _LAPD_PHONETIC_RULE +
+    "\n" + _LSPD_PHONETIC_RULE +
     "\n- Keep it to one or two terse sentences. Do NOT assign a penal code and "
     "do NOT add a closing like 'units respond'."
 )
 
 
 _MDC_PAGE_PROMPT = (
-    "You are an LAPD radio dispatcher (RTO) on a GTA World roleplay server. A "
+    "You are an LSPD radio dispatcher (RTO) on a GTA World roleplay server. A "
     "field unit asked you to run a name (code ten / wants check) or a vehicle "
     "plate through the Web MDC. You are given the RAW VISIBLE TEXT of the "
     "logged-in MDC record page. Your job is to READ that page like a dispatcher "
@@ -688,7 +728,7 @@ _MDC_PAGE_PROMPT = (
     "\n"
     "RULES:\n"
     "- Address the requesting unit by call sign if given, spelled phonetically "
-    "(e.g. 'Copy, twenty-five Tom fifteen, ...').\n"
+    "(e.g. 'Copy, two Lincoln forty-one, ...').\n"
     "- Lead with the most safety-critical fact: if the subject is wanted or "
     "flagged, or the vehicle is stolen, say so first and advise caution.\n"
     "- If the page shows no matching record (or is an empty/search page), say "
@@ -716,7 +756,7 @@ _MDC_PAGE_PROMPT = (
     "'Criminal Points'. For a registered vehicle, read only the short LICENSE "
     "PLATE / tag (for example 'LZE150') - NEVER read the long VIN / vehicle "
     "identification number (a long 8-plus character code).\n"
-    "\n" + _LAPD_PHONETIC_RULE +
+    "\n" + _LSPD_PHONETIC_RULE +
     "\n- Keep it to one or two terse sentences. Do NOT assign a penal code and "
     "do NOT add a closing like 'units respond'."
 )
@@ -729,8 +769,6 @@ def _phon_cs(callsign) -> str:
         return str(callsign or "")
 
 
-# Real LAPD returns vary. One frozen sentence with semicolons in it sounds
-# like a form being read out, so each part of the return has a pool.
 _RET_WANTED = [
     "{name} is 10-99, showing an active arrest warrant",
     "be advised, {name} comes back with an active warrant on file",
@@ -781,9 +819,6 @@ _RET_CAUTION_CLOSE = [
 ]
 
 
-# TTS reads a bare "52" as "five two" over a radio voice, so numbers in an MDC
-# return are spelled out as words instead. This is for the MDC readback only -
-# call signs and plates still go out digit by digit on purpose.
 _ONES = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
     "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
@@ -834,8 +869,6 @@ def _build_name_phrase(lead: str, r: dict) -> str:
             s += ", " + ", ".join(wi[:3])
         sentences.append(s)
     elif executed and r.get("has_warrants") is False:
-        # An executed warrant is history, NOT a want. Calling this in as active
-        # is how an officer ends up detaining someone on a dead warrant.
         sentences.append(random.choice(_RET_EXECUTED).format(
             name=name, n=_count_phrase(executed, "warrant", "warrants")))
     elif r.get("has_warrants") is False:
@@ -843,7 +876,6 @@ def _build_name_phrase(lead: str, r: dict) -> str:
     else:
         sentences.append(random.choice(_RET_UNKNOWN).format(name=name))
 
-    # Safety information comes before paperwork.
     if cc:
         sentences.append(random.choice(_RET_CAUTION).format(codes=", ".join(cc)))
 
@@ -925,8 +957,8 @@ def build_mdc_response(result: dict, callsign=None, acknowledged=False) -> str:
     return _build_name_phrase(lead, result)
 
 
-_DEFAULT_LAPD_PROMPT = (
-    "You are a veteran LAPD radio dispatcher (RTO) for a GTA World roleplay "
+_DEFAULT_LSPD_PROMPT = (
+    "You are a veteran LSPD radio dispatcher (RTO) for a GTA World roleplay "
     "server, working the San Andreas Penal Code. You receive either a 911 call "
     "(caller report or MDC call card) or a unit's radio transmission, and you "
     "produce ONE realistic dispatch broadcast to be read aloud over the air.\n"
@@ -958,13 +990,13 @@ _DEFAULT_LAPD_PROMPT = (
     "such as 'Units responding, identify.' or 'Any unit to handle, identify.'\n"
     "\n"
     "REPORTING DISTRICT (RD) - MANDATORY ON EVERY 911 CALL WITH A LOCATION: "
-    "real LAPD broadcasts close with the incident number and the reporting "
-    "district, e.g. 'Incident 171 in RD 193.' You MUST do the same. Rules:\n"
+    "real LSPD broadcasts close with the incident number and the reporting "
+    "district, e.g. 'Incident 171 in RD 2412.' You MUST do the same. Rules:\n"
     "- Always say the letters 'R D'. NEVER say the words 'reporting district'.\n"
     "- The RD is ALWAYS exactly FOUR digits. Never three, never five.\n"
     "- Speak it in natural two-and-two pairs, NOT as four separate digits: "
-    "1313 -> 'R D, thirteen thirteen'; 4051 -> 'R D, forty fifty one'; "
-    "2010 -> 'R D, twenty ten'; 0105 -> 'R D, oh one oh five'.\n"
+    "2313 -> 'R D, twenty-three thirteen'; 2451 -> 'R D, twenty-four fifty-one'; "
+    "2510 -> 'R D, twenty-five ten'; 0105 -> 'R D, oh one oh five'.\n"
     "- Place it immediately after the incident number, before the response code.\n"
     "- If an RD is supplied to you in the input, use EXACTLY that one. Only "
     "invent a plausible four-digit RD when none is supplied, and keep the same "
@@ -1000,7 +1032,7 @@ _DEFAULT_LAPD_PROMPT = (
     "\n"
     "NUMBERS: write every number as separate spoken digits (911 -> 'nine one "
     "one', incident 0907 -> 'incident nine oh seven'); spell unit call signs "
-    "phonetically (25T15 -> 'twenty-five Tom fifteen').\n"
+    "phonetically (2L41 -> 'two Lincoln forty-one').\n"
     "\n"
     "NEVER read the caller's name or phone number. Use ONLY details present in the "
     "input; never invent suspect descriptions, names, vehicles, or specifics. Keep "
@@ -1010,17 +1042,17 @@ _DEFAULT_LAPD_PROMPT = (
 
 _STYLE_ADDENDUM = (
     "REALISM AND CADENCE (always apply):\n"
-    "- NEVER use ten-codes such as 10-4, 10-8, 10-20 or 10-97. The LAPD does not "
+    "- NEVER use ten-codes such as 10-4, 10-8, 10-20 or 10-97. The LSPD does not "
     "use them: say \"roger\", \"copy\", \"clear\", \"arrived\", \"stand by\" or "
     "\"disregard\" instead. Response codes (Code 3, Code 6, Code 4, Code 7) and bare "
-    "penal-code numbers are correct LAPD usage and must stay.\n"
-    "- Speak like a real LAPD Radio Telephone Operator: calm, clipped, and "
+    "penal-code numbers are correct LSPD usage and must stay.\n"
+    "- Speak like a real LSPD Radio Telephone Operator: calm, clipped, and "
     "economical. No filler, no drama, and never narrate your own actions.\n"
-    "- Say the location the way LAPD does, repeating it once for clarity, for "
+    "- Say the location the way LSPD does, repeating it once for clarity, for "
     "example: 'at Hawick and Spanish, Hawick and Spanish.' Repeat a unit's call "
-    "sign the same way when you direct a specific unit ('1 Adam 12, 1 Adam 12'). "
-    "This double-call is standard LAPD radio practice, not a mistake.\n"
-    "- Do NOT identify yourself by name or as 'Dispatch speaking'. An LAPD RTO "
+    "sign the same way when you direct a specific unit ('2 Lincoln 41, 2 Lincoln 41'). "
+    "This double-call is standard LSPD radio practice, not a mistake.\n"
+    "- Do NOT identify yourself by name or as 'Dispatch speaking'. An LSPD RTO "
     "addresses the unit and then talks; the RTO is never named on the air.\n"
     "- Units request tactical channels through Control, so say 'refer to TAC-1', "
     "never 'switch to TAC-1 now'.\n"
@@ -1055,7 +1087,7 @@ _STYLE_ADDENDUM = (
     "vandalism, a suspect long gone, suspicious circumstances, welfare checks.\n"
     "- When a call has BOTH a fled suspect AND an injured person, it is CODE 3.\n"
     "- If you are ever unsure and a life may be at risk, choose Code 3.\n"
-    "\n" + _LAPD_PHONETIC_RULE
+    "\n" + _LSPD_PHONETIC_RULE
 )
 
 
@@ -1067,38 +1099,74 @@ class LLMProcessor:
         self.base_url = str(cfg.get("base_url", "https://api.openai.com/v1")).rstrip("/")
         self.model = cfg.get("model", "gpt-4o")
         self.api_key = cfg.get("api_key") or os.getenv("OPENAI_API_KEY", "")
-        base_prompt = cfg.get("system_prompt") or _DEFAULT_LAPD_PROMPT
+        base_prompt = cfg.get("system_prompt") or _DEFAULT_LSPD_PROMPT
         self.system_prompt = base_prompt.rstrip() + "\n\n" + _STYLE_ADDENDUM
         self.timeout = int(cfg.get("timeout", 20))
         self.max_tokens = int(cfg.get("max_tokens") or 400)
         self.reasoning_effort = str(cfg.get("reasoning_effort", "low") or "low").lower()
         self.emergency_only = bool(cfg.get("emergency_only", True))
         self.tac_referral = bool(cfg.get("tac_referral", True))
-        # LAPD-style "at <loc>, <loc>" double-call. On by default (realism).
         self.repeat_location = bool(cfg.get("repeat_location", True))
         set_repeat_location(self.repeat_location)
 
     @staticmethod
-    def _format_call_input(incident: str | None, situation: str, location: str | None) -> str:
+    def _format_call_input(
+        incident: str | None,
+        situation: str,
+        location: str | None,
+        is_update: bool = False,
+        nearby_units: list[str] | None = None,
+    ) -> str:
         lines = []
+        if is_update:
+            lines.append("NOTE: This is an escalating UPDATE / additional RP on an active call at this location.")
         if incident:
             lines.append(f"Incident (last four digits): {incident}")
-        lines.append(f"Situation: {_strip_phone(situation)}")
-        if location:
-            lines.append(f"Location: {location}")
+        clean_sit = _strip_phone(situation)
+        lines.append(f"Situation: {clean_sit}")
+        loc = location or geo_find_place_in_text(clean_sit)
+        if loc:
+            try:
+                res = geo_resolve_location(loc)
+                if res and res.get("spoken"):
+                    loc = res["spoken"]
+            except Exception:
+                pass
+            lines.append(f"Location (verified): {loc}")
+            if _divisions is not None:
+                try:
+                    d = _divisions.division_for_location(loc)
+                    if d:
+                        stn = d.get("station_id") or ""
+                        lines.append(
+                            f"Assigned Division: {d['name']}"
+                            + (f" (Station {stn})" if stn else "")
+                        )
+                except Exception:
+                    pass
+            try:
+                rd = geo_rd_phrase(loc)
+                if rd:
+                    lines.append(f"Reporting District (use exactly this): {rd}")
+            except Exception:
+                pass
+        veh = vehicles_find_model(clean_sit)
+        if veh:
+            lines.append(f"Vehicle mentioned: {veh}")
+        if nearby_units:
+            spoken = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
+            if spoken:
+                lines.append(f"Nearby available unit(s): {spoken}")
         return "\n".join(lines)
 
     def _skip_non_emergency(self, text: str) -> bool:
         return self.emergency_only and not is_emergency(text)
 
-    # Types where dispatch is talking straight AT the unit. Anything the unit
-    # said in the first person has to come back in the second person.
     UNIT_VOICE_TYPES = {
         "cad", "code6", "clear", "code7", "opg", "eow", "out_status", "radio",
     }
 
     def process(self, flag) -> str:
-        """Every dispatch line leaves through here, so it gets scrubbed once."""
         out = self._dispatch_for(flag)
         if not isinstance(out, str) or not out.strip():
             return out
@@ -1142,6 +1210,9 @@ class LLMProcessor:
             return build_alarm_dispatch(
                 flag.get("alarm"), flag.get("location"), flag.get("callsign"),
                 flag.get("model"),
+                priority=bool(flag.get("priority")),
+                nearby_units=flag.get("nearby_units"),
+                division=flag.get("division"),
             )
         if isinstance(flag, dict) and flag.get("type") == "radio":
             body = flag.get("body", "")
@@ -1172,29 +1243,49 @@ class LLMProcessor:
             situation = flag.get("situation", "")
             location = flag.get("location")
             incident = flag.get("incident")
+            is_update = bool(flag.get("is_update", False))
+            nearby = flag.get("nearby_units") or None
+            division = flag.get("division")
             if self._skip_non_emergency(situation):
                 return ""
-            offline = build_callout(situation, location, incident, tac=self.tac_referral)
+            offline = build_callout(
+                situation, location, incident,
+                tac=self.tac_referral,
+                is_update=is_update,
+                nearby_units=nearby,
+                division=division,
+            )
             if self.enabled and self.api_key:
-                user = self._format_call_input(incident, situation, location)
+                user = self._format_call_input(
+                    incident, situation, location,
+                    is_update=is_update,
+                    nearby_units=nearby,
+                )
                 out = self._api_rewrite(user)
                 if out:
-                    # Test Voice and every real 911 call keep the reporting
-                    # district even when the model paraphrases the call-out.
-                    return _ensure_rd(out, location)
+                    return _ensure_rd(out, location or geo_find_place_in_text(situation))
             return offline if self.enabled else _strip_phone(situation)
 
         body = flag.get("body") if isinstance(flag, dict) else str(flag)
+        is_update = bool(flag.get("is_update", False)) if isinstance(flag, dict) else False
+        nearby = (flag.get("nearby_units") or None) if isinstance(flag, dict) else None
         cleaned = _clean_ocr(body)
         if not cleaned.strip():
             return ""
         if self._skip_non_emergency(cleaned):
             return ""
-        offline = build_callout(cleaned, None, None, tac=self.tac_referral)
+        offline = build_callout(
+            cleaned, None, None,
+            tac=self.tac_referral,
+            is_update=is_update,
+            nearby_units=nearby,
+        )
         if self.enabled and self.api_key:
-            out = self._api_rewrite(cleaned)
+            out = self._api_rewrite(
+                self._format_call_input(None, cleaned, None, is_update=is_update, nearby_units=nearby)
+            )
             if out:
-                return out
+                return _ensure_rd(out, geo_find_place_in_text(cleaned))
         return offline if self.enabled else body
 
     @staticmethod
@@ -1269,7 +1360,6 @@ class LLMProcessor:
         user = "\n".join(header) + "\n\n--- MDC PAGE TEXT ---\n" + page_text
         return self._api_rewrite_prompt(user, _MDC_PAGE_PROMPT + _NO_TEN_CODES_RULE)
 
-    # Substrings that identify a reasoning model whose completion budget must
     _REASONING_HINTS = (
         "gpt-oss", "o1", "o3", "o4", "deepseek-r", "-r1", "qwq", "reasoning", "magistral",
     )
@@ -1337,7 +1427,7 @@ class LLMProcessor:
                 max_tokens=self.max_tokens,
             )
         except Exception as e:
-            print(f"[llm] API failed, using offline LAPD generator ({e})")
+            print(f"[llm] API failed, using offline LSPD generator ({e})")
             return None
 
 
@@ -1351,11 +1441,6 @@ _PHONETIC = {
 }
 
 
-# Players type call signs either packed ("2A55") or already spelled out
-# ("2 Adam 55").  Without this map the spelled-out form gets exploded back into
-# single letters and read as "Adam David Adam Mary".  NATO words are folded onto
-# the LAPD word for the same letter, so "2 Alpha 55" is still read "two Adam
-# fifty-five".
 _SPOKEN_WORD_TO_LETTER = {
     "adam": "a", "boy": "b", "charles": "c", "charlie": "c", "david": "d",
     "edward": "e", "frank": "f", "george": "g", "henry": "h", "ida": "i",
@@ -1370,7 +1455,6 @@ _SPOKEN_WORD_TO_LETTER = {
     "uniform": "u", "whiskey": "w", "yankee": "y", "zulu": "z",
 }
 
-# A trailing K9 marks a canine unit ("R30K9" -> "Robert thirty K nine").
 _TRAILING_K9_RE = re.compile(r"^(.*?)[\s\-]?(?:k[\s\-]?9|canine)$", re.I)
 
 
@@ -1457,8 +1541,6 @@ _K9_CALLSIGN_RE = re.compile(
 
 def phonetic_callsign(callsign: str) -> str:
     raw = str(callsign or "").strip()
-    # Canine units are read "K nine", never "King nine" or "Kilo nine", and
-    # "K9 one" must not be spelled out letter by letter as Ocean-Nora-Edward.
     m9 = _K9_CALLSIGN_RE.match(raw)
     if m9:
         rest = m9.group(1).strip().lower()
@@ -1469,14 +1551,14 @@ def phonetic_callsign(callsign: str) -> str:
         if rest in _SPOKEN_NUM_WORDS:
             return "K nine " + _number_to_words(_SPOKEN_NUM_WORDS[rest])
         return ("K nine " + rest).strip()
-    # Canine suffix on a supervisor sign: read the stem, then "K nine".
     mt = _TRAILING_K9_RE.match(raw)
     if mt and mt.group(1).strip():
         return (phonetic_callsign(mt.group(1)) + " K nine").strip()
 
-    # Whole letter runs, not single characters, so an already spelled-out word
-    # survives instead of being re-spelled letter by letter.
     tokens = re.findall(r"\d+|[A-Za-z]+", raw)
+    has_digit = any(t.isdigit() for t in tokens)
+    if has_digit and any(t.isalpha() and len(t) >= 2 and t.lower() not in _SPOKEN_WORD_TO_LETTER for t in tokens):
+        return re.sub(r"[\s\-]+", "", raw).upper()
     out: list[str] = []
     for tok in tokens:
         if tok.isdigit():
@@ -1489,7 +1571,6 @@ def phonetic_callsign(callsign: str) -> str:
         elif len(low) == 1:
             out.append(_PHONETIC.get(low, tok.upper()))
         else:
-            # An unrecognised run such as "RS" really is spelled out.
             out.extend(_PHONETIC.get(ch, ch.upper()) for ch in low)
     return " ".join(out)
 
@@ -1548,8 +1629,6 @@ def _bare_radio_location(raw: str) -> str | None:
         low = chunk.lower()
         if not chunk or low in _NOT_A_PLACE:
             continue
-        # only strong signals here: a street type or a known area. A loose
-        # word-shape guess would read "shots fired" back as a location.
         if _STREET_SUFFIX_RE.search(low) or low in _KNOWN_AREAS:
             return chunk
     return None
@@ -1564,10 +1643,10 @@ def radio_location(raw: str) -> str | None:
 
 
 _NO_TEN_CODES_RULE = (
-    "\n- NEVER use ten-codes such as 10-4, 10-8, 10-20 or 10-97. The LAPD does not "
+    "\n- NEVER use ten-codes such as 10-4, 10-8, 10-20 or 10-97. The LSPD does not "
     "use them. Say \"roger\", \"copy\", \"clear\", \"arrived\", \"stand by\" or "
     "\"disregard\" instead. Response codes (Code 3, Code 6, Code 4, Code 7) and bare "
-    "penal-code numbers such as 211 or 415 are correct LAPD usage and must stay.\n"
+    "penal-code numbers such as 211 or 415 are correct LSPD usage and must stay.\n"
 )
 
 _TEN_CODE_PLAIN = {
@@ -1629,9 +1708,6 @@ def _spoken_number(text):
     return None
 
 
-# A separator is required so that house numbers such as "104 Elgin" are not read
-# as the ten-code 10-4. "Code 10" and "code ten" are LAPD usage for a records
-# check and are deliberately left alone - only 10-<number> is a ten-code.
 _TEN_CODE_RE = re.compile(r"\b10[\s\-\u2013](\d{1,3})\b")
 _TEN_CODE_WORD_RE = re.compile(
     r"(?<!at )\bten[\s\-]"
@@ -1667,9 +1743,6 @@ def strip_ten_codes(text: str) -> str:
     out = re.sub(r"[ \t]{2,}", " ", out)
     out = re.sub(r"\s+([,.;:!?])", r"\1", out)
     out = re.sub(r"([,;:])\s*([,.;:])", r"\2", out)
-    # A translated code often repeats what the sentence already said, e.g.
-    # "a 10-31 in progress" -> "a in progress in progress". Tidy the echo and
-    # the article that is now dangling in front of it.
     out = re.sub(r"\b(\w+(?:\s+\w+){0,2})\s+\1\b", r"\1", out, flags=re.I)
     out = re.sub(
         r"\b(?:a|an)\s+(?=(?:in|at|on|out|en route|requesting|stand by|clear|roger)\b)",
@@ -1682,8 +1755,6 @@ def strip_ten_codes(text: str) -> str:
 
 
 def _ensure_rd(text: str, location: str | None) -> str:
-    """Reporting districts are deterministic, but a model rewrite paraphrases
-    freely and routinely drops ours. Put it back when the rewrite lost it."""
     if not text or not location:
         return text
     if re.search(r"\bR\.?\s?D\b", text, re.I):
@@ -1704,9 +1775,6 @@ def _build_intent_dispatch(
     priority: bool | None,
     incident: str | None,
 ) -> str:
-    """Broadcast for unit traffic the intent reader understood. Names the
-    incident, the location, the reporting district and the response code,
-    instead of parroting the unit's own words back at it."""
     who = unit or "a unit"
     loc = _to_unit_voice(location) if location else None
     where = f" at {_repeat_for_air(loc)}" if loc else ""
@@ -1777,9 +1845,6 @@ def _build_radio_dispatch(
     low = raw.lower()
     unit = phonetic_callsign(callsign) if callsign else ""
     unit_str = f"{unit}, " if unit else ""
-    # Prefer the gazetteer-corrected location the intent reader already found,
-    # and only fall back to scraping it out of the raw text. Scraping turned
-    # "fleeing on foot on Calais Avenue" into "foot on Calais Avenue".
     best_loc = location or radio_location(raw)
     loc = _to_unit_voice(best_loc) if best_loc else None
     loc_str = f" at {loc}" if loc else ""
@@ -1792,10 +1857,6 @@ def _build_radio_dispatch(
         except Exception:
             rd_str = ""
 
-    # Officer-distress and pursuit wording still wins, because those are the
-    # loudest calls on the air. Otherwise, when the intent reader graded this
-    # transmission, broadcast the graded version: it knows the incident, the
-    # place, and whether backup or an additional unit was asked for.
     if not _OFFICER_DISTRESS.search(low) and not _PURSUIT_RE.search(low):
         if incident or needs:
             return _build_intent_dispatch(
@@ -1874,10 +1935,20 @@ def build_panic_dispatch(
     else:
         ident = "an officer"
     loc = _usable_location(location) if location else None
-    loc_str = f" at {loc}" if loc else ""
+    rd_str = ""
+    if loc:
+        try:
+            res = geo_resolve_location(loc)
+            if res and res.get("spoken"):
+                loc = res["spoken"]
+            rd = geo_rd_phrase(loc) or ""
+            rd_str = f" {rd}." if rd else ""
+        except Exception:
+            pass
+    loc_str = f" at {_repeat_for_air(loc)}" if loc else ""
     return (
         f"All units, all units. {ident} is in distress and requires immediate "
-        f"response{loc_str}. Respond Code 3. Refer to TAC-1. Units en route, "
+        f"response{loc_str}.{rd_str} Respond Code 3. Refer to TAC-1. Units en route, "
         f"identify."
     )
 
@@ -1915,8 +1986,6 @@ _CODE_SIX_ASSIST_ACKS = [
     "{unit}{where}, Code 2.",
 ]
 
-# BACKUP is an emergency request, not an additional unit: Code 3, and the
-# broadcast goes to everybody rather than "any available unit".
 _CODE_SIX_BACKUP_ACKS = [
     "All units, backup requested for {unit}{where}. Code 3, respond emergency "
     "and identify.",
@@ -1946,7 +2015,6 @@ def build_code_six_ack(
             tail = f", {d}"
     if needs:
         where = f" at {loc}" if loc else ""
-        # Backup (or an emergency stated inside the code six) is Code 3.
         hot = bool(priority) or str(needs).lower() == "backup"
         pool = _CODE_SIX_BACKUP_ACKS if hot else _CODE_SIX_ASSIST_ACKS
         assist = random.choice(pool).format(unit=unit, where=where)
@@ -2029,8 +2097,6 @@ def expand_location_abbrev(text):
     return out
 
 
-# "my location" is how the UNIT talks about a place; it is not a place. If we
-# keep it, dispatch reads the unit's own words back at it.
 _FIRST_PERSON_LOC_RE = re.compile(
     r"^\s*(?:my|our)\s+(?:location|loc|twenty|20|position|pos|spot|scene)\s*$",
     re.I,
@@ -2043,7 +2109,15 @@ def _spoken_location(location):
     loc = _usable_location(location)
     if not loc:
         loc = location.strip() if location else None
-    return expand_location_abbrev(loc)
+    loc = expand_location_abbrev(loc)
+    if loc:
+        try:
+            res = geo_resolve_location(loc)
+            if res and res.get("spoken"):
+                loc = res["spoken"]
+        except Exception:
+            pass
+    return loc
 
 
 _OPG_ACKS_LOC = [
@@ -2113,13 +2187,25 @@ def build_out_status_ack(
 
 
 _ALARM_CALLS = [
-    "All units, {kind} alarm activation at {loc}. Any available unit to respond, Code 2.",
-    "Attention all units, {kind} alarm at {loc}, any unit available to handle.",
-    "All units be advised, {kind} alarm activation at {loc}, respond Code 2 and advise.",
+    "{lead} {kind} alarm activation at {loc}.{rd} Any available unit to respond, Code 2.",
+    "{lead} {kind} alarm at {loc}.{rd} Any unit available to handle, Code 2.",
+    "{lead} be advised, {kind} alarm activation at {loc}.{rd} Respond Code 2 and advise.",
+]
+
+_ALARM_PRIORITY_CALLS = [
+    "{lead} {kind} alarm activation at {loc}.{rd} Respond Code 3 emergency, units responding identify.",
+    "{lead} {kind} alarm triggered at {loc}.{rd} Respond Code 3, use caution on approach.",
+]
+
+_VEHICLE_ALARM_CALLS = [
+    "{lead} be advised, security firm reports a vehicle alarm activation on {what}, closest street {loc}.{rd} Any unit in the area to check for a possible 306 grand theft auto, Code 2.",
+    "{lead} vehicle alarm triggered on {what}, last seen near {loc}.{rd} Any available unit in the vicinity to investigate, Code 2.",
+    "{lead} security firm vehicle alarm on {what}, closest street {loc}.{rd} Check the area for a possible vehicle theft, Code 2.",
 ]
 
 
 _VEHICLE_ALARM_KINDS = {"vehicle", "car", "auto", "motorcycle"}
+_PRIORITY_ALARM_KINDS = {"hold-up", "robbery", "duress", "fire"}
 
 
 def build_alarm_dispatch(
@@ -2127,26 +2213,53 @@ def build_alarm_dispatch(
     location: str | None = None,
     callsign: str | None = None,
     model: str | None = None,
+    priority: bool = False,
+    nearby_units: list[str] | None = None,
+    division: str | None = None,
 ) -> str:
     k = (kind or "property").strip().lower()
     loc = _spoken_location(location)
+    lead = _division_opening(loc, division=division, is_update=False)
+    rd_str = ""
+    if loc:
+        try:
+            _rd = geo_rd_phrase(loc) or ""
+            rd_str = f" {_rd}." if _rd else ""
+        except Exception:
+            rd_str = ""
+    spoken_loc = _repeat_for_air(loc) if loc else None
+
     if k in _VEHICLE_ALARM_KINDS:
-        what = ("a " + model.strip()) if model else "a vehicle"
-        if not loc:
+        clean_model = format_vehicle_name(model) if model else None
+        what = ("a " + clean_model.strip()) if clean_model else "a vehicle"
+        if not spoken_loc:
             return (
-                "All units, be advised, vehicle alarm activation on " + what
-                + ", last known location unconfirmed, refer to CAD."
+                f"{lead} be advised, security firm reports a vehicle alarm activation on "
+                + what
+                + ", location unconfirmed, refer to CAD, Code 2."
             )
-        return (
-            "All units, be advised, vehicle alarm activation on " + what
-            + ", last seen " + loc + ". Any unit in the area to check for a "
-            "possible vehicle theft, Code 2."
-        )
-    if not loc:
-        return (
-            "All units, " + k + " alarm activation, location unconfirmed, refer to CAD."
-        )
-    return random.choice(_ALARM_CALLS).format(kind=k, loc=loc)
+        msg = random.choice(_VEHICLE_ALARM_CALLS).format(lead=lead, what=what, loc=spoken_loc, rd=rd_str)
+        if nearby_units:
+            spoken_u = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
+            if spoken_u:
+                msg += " " + unit_area_line(spoken_u, False)
+        return msg
+
+    is_hot = bool(priority) or (k in _PRIORITY_ALARM_KINDS)
+    if not spoken_loc:
+        code = "Code 3 emergency" if is_hot else "Code 2"
+        return f"{lead} {k} alarm activation, location unconfirmed, refer to CAD. Respond {code}."
+    if is_hot:
+        msg = random.choice(_ALARM_PRIORITY_CALLS).format(lead=lead, kind=k, loc=spoken_loc, rd=rd_str)
+        if k == "fire":
+            msg += " Requesting Fire and rescue ambulance."
+        return msg
+    msg = random.choice(_ALARM_CALLS).format(lead=lead, kind=k, loc=spoken_loc, rd=rd_str)
+    if nearby_units:
+        spoken_u = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
+        if spoken_u:
+            msg += " " + unit_area_line(spoken_u, False)
+    return msg
 
 
 def unit_area_line(units: str, high_risk: bool) -> str:

@@ -1,12 +1,24 @@
 from __future__ import annotations
 
+import copy
+import io
 import os
+import platform
+import re
 import threading
-import time
 import tkinter as tk
+import webbrowser
 from collections import deque
+from datetime import datetime
 
 import customtkinter as ctk
+import numpy as np
+
+try:
+    from PIL import Image, ImageTk
+    _PIL = True
+except Exception:
+    _PIL = False
 
 try:
     import yaml
@@ -14,76 +26,84 @@ except Exception:
     yaml = None
 
 try:
-    from modules import icons
+    from modules import app_paths, divisions, icons, usage
 except Exception:
+    app_paths = None
+    divisions = None
     icons = None
+    usage = None
 
 try:
-    from modules import usage
+    from modules.tts import (
+        EDGE_VOICES as _TTS_EDGE_VOICES,
+        ELEVENLABS_MODELS as _TTS_EL_MODELS,
+        GOOGLE_VOICES as _TTS_GOOGLE_VOICES,
+        fetch_elevenlabs_models,
+    )
 except Exception:
-    usage = None
+    _TTS_EDGE_VOICES = None
+    _TTS_EL_MODELS = None
+    _TTS_GOOGLE_VOICES = None
+    fetch_elevenlabs_models = None
 
 try:
     from modules.app_paths import APP_VERSION
 except Exception:
-    APP_VERSION = "1.6.0"
+    APP_VERSION = "2.1.0"
 
-# ---------------------------------------------------------------------------
-# Dispatch console theme (1.6.0 redesign)
-#
-# Every value is a (light, dark) pair, so restyling the whole app is done here
-# and nowhere else.
-#
-# Light  = "day watch": clean, high-contrast, slightly cool paper.
-# Dark   = "night watch": a real CAD terminal. Near-black navy, amber accents
-#          for live radio traffic, and green/red status lamps.
-# ---------------------------------------------------------------------------
+try:
+    from modules.reporter import VALID_CATEGORIES, VALID_SEVERITIES
+except Exception:
+    VALID_CATEGORIES = ("Bug Report", "Alarm / Chat Parsing", "Voice / Audio", "FiveM Capture", "Updater / Install", "Feature Request")
+    VALID_SEVERITIES = ("Low", "Normal", "High")
+
+
 PALETTE = {
-    # Surfaces
-    "page": ("#eef1f7", "#05080f"),
-    "sidebar": ("#ffffff", "#080d18"),
-    "card": ("#ffffff", "#0d1523"),
-    "card_alt": ("#f2f5fa", "#131e30"),
-    "border": ("#dde4ef", "#1d2b45"),
+    "page": ("#f1f5f9", "#060911"),
+    "sidebar": ("#ffffff", "#070b14"),
+    "card": ("#ffffff", "#0b1221"),
+    "card_alt": ("#f8fafc", "#101a2e"),
+    "card_hover": ("#eef2f7", "#14223a"),
+    "border": ("#dce4ef", "#1b2b46"),
+    "border_glow": ("#93c5fd", "#2d4f85"),
 
-    # Type
-    "text": ("#0a1220", "#e8eef8"),
-    "muted": ("#61708a", "#8698b3"),
+    "text": ("#0f172a", "#f8fafc"),
+    "text_soft": ("#334155", "#cbd5e1"),
+    "muted": ("#64748b", "#8295b0"),
 
-    # Primary action - LAPD navy in light, badge blue in dark
-    "primary": ("#12509b", "#3d8ef7"),
-    "primary_hover": ("#0d3d78", "#2b78e0"),
+    "primary": ("#1d4ed8", "#2563eb"),
+    "primary_hover": ("#1e40af", "#1d4ed8"),
+    "primary_soft": ("#dbeafe", "#132545"),
+    "cyan": ("#0284c7", "#38bdf8"),
 
-    # Start / stop the watch
-    "start": ("#0a8f5f", "#1ecb92"),
-    "start_hover": ("#07704a", "#12a876"),
-    "stop": ("#c62236", "#f04f62"),
-    "stop_hover": ("#9d1828", "#d02a3d"),
+    "start": ("#059669", "#10b981"),
+    "start_hover": ("#047857", "#059669"),
+    "start_soft": ("#d1fae5", "#0b2921"),
 
-    # Secondary buttons
-    "neutral": ("#e7ecf5", "#17233a"),
-    "neutral_hover": ("#d8e1ef", "#223252"),
+    "stop": ("#dc2626", "#ef4444"),
+    "stop_hover": ("#b91c1c", "#dc2626"),
+    "stop_soft": ("#fee2e2", "#33141c"),
 
-    # Status lamps
-    "idle": ("#8d9cb3", "#5a6a83"),
-    "live": ("#0a8f5f", "#1ecb92"),
-    "speak": ("#d9600a", "#ffab4d"),
+    "neutral": ("#e2e8f0", "#16233a"),
+    "neutral_hover": ("#cbd5e1", "#1e3050"),
 
-    # --- New in 1.6.0 -----------------------------------------------------
-    "accent": ("#b8500f", "#ffb765"),      # amber: live radio traffic
-    "priority": ("#c62236", "#ff5f70"),    # Code 3 / officer needs help
-    "routine": ("#12509b", "#5f9dfb"),     # Code 2
-    "suppressed": ("#8d9cb3", "#4f5e76"),  # skipped by the brain
-    "ok": ("#0a8f5f", "#1ecb92"),
-    "warn": ("#b07403", "#ffc548"),
-    "track": ("#e2e8f2", "#111c2e"),       # progress/meter troughs
-    "mono_bg": ("#f7f9fc", "#070c16"),     # console / transcript background
+    "idle": ("#94a3b8", "#64748b"),
+    "live": ("#059669", "#10b981"),
+    "speak": ("#d97706", "#f59e0b"),
+    "accent": ("#d97706", "#fbbf24"),
+    "priority": ("#dc2626", "#f43f5e"),
+    "routine": ("#1d4ed8", "#60a5fa"),
+    "suppressed": ("#94a3b8", "#475569"),
+    "ok": ("#059669", "#10b981"),
+    "warn": ("#d97706", "#f59e0b"),
+    "mono_bg": ("#0f172a", "#050810"),
+    "mono_fg": ("#86efac", "#86efac"),
 }
 
-IC_DARK = "#33415a"
-IC_DARK_ON = "#c9d5e6"
-IC_PRIMARY = "#12509b"
-IC_PRIMARY_ON = "#7cb3fb"
+IC_MUTED = "#64748b"
+IC_MUTED_ON = "#8da2c0"
+IC_CYAN = "#0284c7"
+IC_CYAN_ON = "#38bdf8"
 IC_WHITE = "#ffffff"
 
 
@@ -125,217 +145,613 @@ def _normalize_key(keysym):
     return keysym.lower()
 
 
-SETTINGS_SCHEMA = [
-    ("Chat log input", "scan", [
-        {"kind": "action_input", "label": "Chat log file"},
-        {"path": ["input_source", "path"], "label": "File path", "kind": "text",
-         "hint": r"Full path to the chat log. FiveM: the Chat Log Assistant's "
-                 r"%LOCALAPPDATA%\GTAW-Log-Parser-FiveM\current-session.txt  "
-                 "Leave blank to auto-detect it."},
-        {"path": ["input_source", "source"], "label": "Game / log type", "kind": "text",
-         "hint": "auto (recommended) = look for the FiveM Chat Log Assistant file first, "
-                 "then a RAGE MP .storage file. Force it with fivem or ragemp."},
-        {"path": ["input_source", "capture"], "label": "Read FiveM directly", "kind": "text",
-         "hint": "auto (recommended) = read the chat straight out of the running game, so no "
-                 "other software is needed. Set to off to only read a log file."},
-        {"path": ["input_source", "auto_detect"], "label": "Auto-detect the file on start", "kind": "bool",
-         "hint": "Looks for the FiveM Chat Log Assistant session file first, then a "
-                 "RAGE MP .storage file. A path set above always wins."},
-        {"path": ["input_source", "use_watchdog"], "label": "Instant file notifications", "kind": "bool",
-         "hint": "Reacts the moment the game writes the file. Turn off to use plain "
-                 "polling only (slightly slower, but bulletproof)."},
-        {"path": ["input_source", "poll_interval"], "label": "Poll interval (seconds)", "kind": "float",
-         "hint": "Safety-net re-check of the file. 0.75 is a good default."},
-        {"path": ["input_source", "debounce_ms"], "label": "Settle delay (ms)", "kind": "int",
-         "hint": "How long to wait after a file change before reading, so a half-written "
-                 "file is never parsed. 250 is safe."},
-        {"path": ["input_source", "retry_attempts"], "label": "Read retries", "kind": "int",
-         "hint": "The game client holds the file open while it rewrites it. Each read is "
-                 "retried this many times before being skipped."},
-        {"path": ["ui", "open_monitor"], "label": "Open app window on", "kind": "monitor",
-         "hint": "Which display the app window opens on. Applies now and on every launch."},
-    ], "The app reads the chat log file GTA World writes on your own PC, so it sees the "
-       "exact text of every message - correct call signs, no misreads, and nothing from "
-       "in-world signs or menus. Nothing is ever written back to the file or to the game."),
-    ("Voice (TTS)", "mic", [
-        {"path": ["tts", "provider"], "label": "Provider", "kind": "choice",
-         "choices": ["elevenlabs", "edge", "pyttsx3", "google"]},
-        {"path": ["tts", "speak_digits"], "label": "Speak numbers digit-by-digit", "kind": "bool"},
-        {"path": ["tts", "elevenlabs", "api_key"], "label": "ElevenLabs API key", "kind": "secret"},
-        {"path": ["tts", "elevenlabs", "voice_id"], "label": "ElevenLabs voice ID", "kind": "text"},
-        {"path": ["tts", "elevenlabs", "model_id"], "label": "ElevenLabs model", "kind": "text"},
-        {"path": ["tts", "elevenlabs", "stability"], "label": "Stability", "kind": "slider",
-         "from": 0.0, "to": 1.0},
-        {"path": ["tts", "elevenlabs", "similarity_boost"], "label": "Similarity boost", "kind": "slider",
-         "from": 0.0, "to": 1.0},
-    ], None),
-    ("Dispatch AI", "chip", [
-        {"path": ["llm", "enabled"], "label": "Enable AI rewrite", "kind": "bool"},
-        {"path": ["llm", "emergency_only"], "label": "Emergencies only (skip landline/non-emergency)",
-         "kind": "bool"},
-        {"path": ["llm", "tac_referral"], "label": "Refer priority calls to TAC (pursuits, shots fired)",
-         "kind": "bool"},
-        {"path": ["llm", "provider"], "label": "Provider", "kind": "text"},
-        {"path": ["llm", "base_url"], "label": "Base URL", "kind": "text"},
-        {"path": ["llm", "model"], "label": "Model", "kind": "text"},
-        {"path": ["llm", "api_key"], "label": "API key (blank = offline generator)", "kind": "secret"},
-        {"path": ["llm", "timeout"], "label": "Timeout (seconds)", "kind": "int"},
-    ], None),
-    ("Flagging", "flag", [
-        {"path": ["flagging", "min_body_length"], "label": "Minimum message length", "kind": "int"},
-        {"path": ["flagging", "fuzzy_threshold"], "label": "Duplicate strictness", "kind": "slider",
-         "from": 0.5, "to": 1.0},
-        {"path": ["flagging", "dedup_history"], "label": "De-dup memory (lines)", "kind": "int"},
-        {"path": ["flagging", "call_block", "enabled"], "label": "Parse MDC / 911 call cards", "kind": "bool"},
-        {"path": ["flagging", "radio_traffic"], "label": "Read unit radio traffic (base channel)", "kind": "bool"},
-        {"path": ["flagging", "require_callsigns"], "label": "Only answer my call signs (strict)", "kind": "bool",
-         "hint": "On: scope own means exactly the call signs you listed, so an empty list flags nothing. "
-                 "Off: an empty list answers every unit."},
-        {"path": ["flagging", "alarms", "vehicle"], "label": "Flag security firm vehicle alarms", "kind": "bool",
-         "hint": "Reads out vehicle alarms posted in chat by a security firm, with the model and last known location."},
-        {"path": ["flagging", "ignore_channels"], "label": "Channels to ignore", "kind": "list",
-         "hint": "Never flagged, whatever they say - PMs, OOC, /me, /do, local speech. "
-                 "Channels not listed here are still read, so a missing name can never silence "
-                 "the app. Clear the list to flag every channel."},
-        {"path": ["flagging", "skip_own_names"], "label": "Skip your own characters", "kind": "list",
-         "hint": "Comma-separated character names, e.g. Connor Myer. When the AI sees \"<name> "
-                 "says:\" in chat or radio, that line is ignored - so requesting an additional "
-                 "unit yourself won't trigger a call-out. It'll help preserve tokens if you're "
-                 "using a custom AI API."},
-        {"path": ["flagging", "panic_button"], "label": "React to panic-button alerts", "kind": "bool",
-         "hint": "When an in-game panic button is activated, put out an urgent Code 3 "
-                 "officer-in-distress call-out."},
-        {"path": ["flagging", "cad_updates", "enabled"], "label": "Acknowledge CAD update requests", "kind": "bool",
-         "hint": "Reply to \"<call sign>, Dispatch, update my CAD location/status\" over the radio."},
-        {"path": ["flagging", "cad_updates", "scope"], "label": "CAD updates apply to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs (from Your call signs); "
-                 "\"all\" answers any unit's CAD update request."},
-        {"path": ["flagging", "code_six", "enabled"], "label": "Acknowledge code six / stop requests", "kind": "bool",
-         "hint": "Reply when a unit marks code six, e.g. \"<call sign>, mark me code six\", "
-                 "\"show me code six\", or \"<call sign>, I'm code six on Elgin Avenue\"."},
-        {"path": ["flagging", "code_six", "scope"], "label": "Code six applies to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs (from Your call signs); "
-                 "\"all\" answers any unit going code six."},
-        {"path": ["flagging", "code_six", "detail"], "label": "Code six detail", "kind": "choice",
-         "choices": ["detailed", "simple"],
-         "hint": "\"detailed\" reads back the vehicle and license plate (spelled phonetically) on "
-                 "traffic stops; \"simple\" gives only the call sign and location."},
-        {"path": ["flagging", "code_seven", "enabled"], "label": "Acknowledge code seven (out of service / meal)", "kind": "bool",
-         "hint": "Reply when a unit goes code seven, e.g. \"<call sign>, show me code seven\" or "
-                 "\"<call sign>, code seven at Pershing Square\"."},
-        {"path": ["flagging", "code_seven", "scope"], "label": "Code seven applies to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs; \"all\" answers any unit going code seven."},
-        {"path": ["flagging", "clear_ack", "enabled"], "label": "Acknowledge clear / back in service", "kind": "bool",
-         "hint": "Reply when a unit clears, e.g. \"<call sign>, show me clear\", \"<call sign>, clear\", "
-                 "or \"<call sign>, show me available\"."},
-        {"path": ["flagging", "clear_ack", "scope"], "label": "Clear applies to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs; \"all\" answers any unit clearing."},
-        {"path": ["flagging", "opg", "enabled"], "label": "Acknowledge OPG (police garage) requests", "kind": "bool",
-         "hint": "Reply when a unit asks for the Official Police Garage, e.g. \"roll me OPG to Route 68\" "
-                 "or \"requesting an OPG flatbed\". Handles flatbed, tow truck and transport requests."},
-        {"path": ["flagging", "opg", "scope"], "label": "OPG requests apply to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs; \"all\" answers any unit requesting OPG."},
-        {"path": ["flagging", "end_of_watch", "enabled"], "label": "Acknowledge end of watch", "kind": "bool",
-         "hint": "Reply when a unit calls end of watch / EOW / signing off, and show them off duty."},
-        {"path": ["flagging", "end_of_watch", "scope"], "label": "End of watch applies to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs; \"all\" answers any unit going end of watch."},
-        {"path": ["flagging", "out_status", "enabled"], "label": "Acknowledge out to / out at", "kind": "bool",
-         "hint": "\"<call sign>, out to MRS\" = en route and unavailable; \"<call sign>, out at MRS\" = "
-                 "unavailable at that location. Station abbreviations are spoken in full."},
-        {"path": ["flagging", "out_status", "scope"], "label": "Out to / out at applies to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" answers only your own call signs; \"all\" answers any unit going out to or out at."},
-        {"path": ["flagging", "alarms", "enabled"], "label": "Flag property alarms", "kind": "bool",
-         "hint": "Put out a call when a property alarm activation comes over the radio - silent, audible, "
-                 "burglary, commercial or residential."},
-    ], None),
-    ("MDC Lookup (optional)", "search", [
-        {"kind": "action_mdc", "label": "Web MDC session"},
-        {"kind": "action_mdc_toggle", "label": "Enable MDC lookups"},
-        {"path": ["mdc_lookup", "scope"], "label": "Lookups apply to", "kind": "choice",
-         "choices": ["own", "all"],
-         "hint": "\"own\" reacts only when one of your own call signs asks for the run; "
-                 "\"all\" reacts to any unit's request."},
-        {"path": ["mdc_lookup", "cooldown_sec"], "label": "Cooldown between lookups (sec)", "kind": "int",
-         "hint": "Minimum seconds between requests to the Web MDC. Do not lower this recklessly."},
-        {"path": ["mdc_lookup", "response_channel"], "label": "Response channel label", "kind": "text",
-         "hint": "Optional text spoken before each result, e.g. \"TAC 2\". Leave blank for none."},
-        {"path": ["mdc_lookup", "name_patterns"], "label": "Name lookup phrases", "kind": "lines",
-         "hint": "One regular expression per line. Each must contain a (?P<target>...) group. "
-                 "Matched case-insensitively."},
-        {"path": ["mdc_lookup", "plate_patterns"], "label": "Plate lookup phrases", "kind": "lines",
-         "hint": "One regular expression per line. Each must contain a (?P<plate>...) group. "
-                 "Matched case-insensitively."},
-    ], "OPTIONAL and OFF by default. Reads a \u201crun this name / plate\u201d request straight out of the game "
-       "chat log and looks it up in GTA World's Web MDC (https://mdc.gta.world/), then reads the "
-       "result back over the radio. READ-ONLY. \u26a0 Automating a logged-in site may violate GTA World's "
-       "rules - use only on your own account, at your own risk. You log in yourself in a real browser "
-       "window; your password is never seen or stored, only the session (encrypted with Windows DPAPI). ",
-     False),
-    ("Your call signs", "shield", [
-        {"path": ["location", "callsigns"], "label": "Your call signs", "kind": "list",
-         "hint": "Comma-separated, e.g. 25T15, 2Adam55. Spoken with the police phonetic alphabet. "
-                 "Leave EMPTY to answer every unit; fill it in to answer only yours."},
-    ], "Tells the app which units are yours. Everything set to \u201cown\u201d - CAD updates, code six, "
-       "code seven, clearing and MDC lookups - only answers these call signs, and they are read "
-       "back using the police phonetic alphabet."),
-    ("Global hotkeys", "target", [
-        {"path": ["hotkeys", "enabled"], "label": "Enable global hotkeys", "kind": "bool"},
-        {"path": ["hotkeys", "start"], "label": "Start key", "kind": "hotkey"},
-        {"path": ["hotkeys", "stop"], "label": "Stop key", "kind": "hotkey"},
-    ], "Optional. Bind keys that Start / Stop the relay from anywhere - even while GTA is "
-       "focused. Click Record, then press a key (e.g. F9). Needs the 'keyboard' package: "
-       "pip install keyboard."),
-    ("Radio effect", "radio", [
-        {"path": ["radiofx", "intensity"], "label": "Intensity", "kind": "slider", "from": 0.0, "to": 1.0},
-        {"path": ["radiofx", "bandpass_low_hz"], "label": "Low cut (Hz)", "kind": "int"},
-        {"path": ["radiofx", "bandpass_high_hz"], "label": "High cut (Hz)", "kind": "int"},
-        {"path": ["radiofx", "noise_level"], "label": "Static level", "kind": "float"},
-        {"path": ["radiofx", "distortion"], "label": "Distortion", "kind": "slider", "from": 0.0, "to": 1.0},
-        {"path": ["radiofx", "key_click"], "label": "Mic key click", "kind": "bool"},
-    ], None),
-    ("Playback", "volume", [
-        {"path": ["playback", "volume"], "label": "Volume", "kind": "slider", "from": 0.0, "to": 1.0},
-        {"path": ["playback", "max_queue"], "label": "Max queued calls", "kind": "int"},
-    ], None),
-    ("Alert tone", "bell", [
-        {"path": ["alert", "enabled"], "label": "Play alert before dispatch", "kind": "bool"},
-        {"path": ["alert", "scope"], "label": "Play alert for", "kind": "choice",
-         "choices": ["all", "priorities"],
-         "hint": "\"all\" plays the alert before every call-out; \"priorities\" only before "
-                 "urgent Code 3 / officer-in-distress calls."},
-        {"path": ["alert", "volume"], "label": "Alert volume", "kind": "slider", "from": 0.0, "to": 1.0},
-        {"path": ["alert", "gap_ms"], "label": "Gap after alert (ms)", "kind": "int"},
-        {"path": ["alert", "path"], "label": "Alert tone file", "kind": "file",
-         "filetypes": [("Audio", ".wav .mp3 .ogg .flac"), ("All files", "*.*")],
-         "hint": "Any .wav / .mp3 / .ogg file. Leave blank for the bundled tone. Restart or press "
-                 "Save to load the new file."},
-    ], None),
-    ("Debug & diagnostics", "search", [
-        {"path": ["ui", "debug"], "label": "Debug mode (show full activity log in Report a bug console)", "kind": "bool",
-         "hint": "When on, the console on the \"Report a bug\" tab streams every log line like a "
-                 "terminal. When off, it only shows errors and warnings."},
-        {"path": ["reporting", "report_system_errors"], "label": "Auto-send app errors to the developer", "kind": "bool",
-         "hint": "When the app hits an error, quietly send a redacted, rate-limited report over the "
-                 "developer's Discord webhook so it can be fixed. No API keys or secrets are ever sent."},
-        {"path": ["ui", "minimize_to_tray"], "label": "Minimize to system tray (instead of taskbar)", "kind": "bool",
-         "hint": "When on, clicking minimize hides the window to the system tray. Right-click the tray "
-                 "icon to restore or quit. If the tray package isn't available it falls back to the taskbar."},
-        {"path": ["updates", "check_on_start"], "label": "Check for updates when the app starts", "kind": "bool",
-         "hint": "A few seconds after launch the app asks GitHub whether a newer version exists. "
-                 "If there is one, a window opens with the release notes and an update button. "
-                 "Nothing is downloaded or installed until you click it."},
-        {"path": ["updates", "enabled"], "label": "Allow update checks", "kind": "bool",
-         "hint": "Turn this off to stop the app contacting GitHub at all. The Check for updates "
-                 "button on the About page stops working too."},
-    ], None),
+EDGE_VOICES = list(_TTS_EDGE_VOICES) if _TTS_EDGE_VOICES else [
+    "en-US-AriaNeural",
+    "en-US-JennyNeural",
+    "en-US-MichelleNeural",
+    "en-US-AvaNeural",
+    "en-US-GuyNeural",
+    "en-US-AndrewNeural",
+    "en-US-ChristopherNeural",
+    "en-US-EricNeural",
+    "en-GB-SoniaNeural",
+    "en-GB-RyanNeural",
 ]
+
+ELEVENLABS_MODELS = list(_TTS_EL_MODELS) if _TTS_EL_MODELS else [
+    "eleven_v4",
+    "eleven_v3",
+    "eleven_flash_v2_5",
+    "eleven_turbo_v2_5",
+    "eleven_multilingual_v2",
+    "eleven_turbo_v2",
+    "eleven_monolingual_v1",
+]
+
+GOOGLE_VOICES = list(_TTS_GOOGLE_VOICES) if _TTS_GOOGLE_VOICES else [
+    "en-US-Neural2-F",
+    "en-US-Neural2-C",
+    "en-US-Neural2-E",
+    "en-US-Neural2-G",
+    "en-US-Neural2-H",
+    "en-US-Neural2-D",
+    "en-US-Neural2-A",
+    "en-US-Wavenet-F",
+    "en-US-Wavenet-D",
+    "en-US-Studio-O",
+    "en-US-Studio-Q",
+]
+
+SIMULATOR_SAMPLES = [
+    (
+        "Security Firm Vehicle Alarm (sentinel5)",
+        "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. "
+        "Model: sentinel5 Closest Street: Del Perro Freeway",
+    ),
+    (
+        "911 Armed Robbery — South Central (Code 3)",
+        "********** EMERGENCY CALL **********\n"
+        "* Log Number: 26-448120\n"
+        "* Phone Number: 16087253 (Unknown)\n"
+        "* Location: Strawberry Avenue, near the liquor store\n"
+        "* Situation: Two males just robbed the store at gunpoint, one has a pistol and fled northbound in a black Sultan.",
+    ),
+    (
+        "Code 6 + Backup Request — Vinewood (Code 3)",
+        "** [S: 1 | CH: BASE] Connor Myer says: 2A51, show me code six on Hawick Avenue, "
+        "active fight in progress, roll backup!",
+    ),
+    (
+        "Shots Fired on Radio — South Central (Code 3 + TAC)",
+        "** [S: 1 | CH: BASE] Connor Myer says: 2SL31, shots fired, shots fired at Carson Avenue!",
+    ),
+    (
+        "Code 6 Traffic Stop — West Valley (Detailed)",
+        "** [S: 1 | CH: BASE] M. Parker says: 2L41, code six on Boulevard Del Perro with a black Comet, index GJS 895.",
+    ),
+    (
+        "Panic Button Activation — Supervisor (Code 3)",
+        "[HQ] Sergeant M. Costa (2SL42) has activated their panic button near Legion Square!",
+    ),
+    (
+        "OOC / Prank Noise (Brain Suppressed)",
+        "********** EMERGENCY CALL **********\n"
+        "* Log Number: 26-448999\n"
+        "* Location: Pillbox Hill\n"
+        "* Situation: lol nvm wrong number just testing my mic afk brb",
+    ),
+]
+
+
+SETTINGS_CATEGORIES = [
+    (
+        "input",
+        "Input & Capture",
+        "scan",
+        "Connects read-only to FiveM's local NUI debug port or watches the Chat Log Assistant / "
+        "RAGE MP .storage file. Never touches game memory or writes back to GTA V.",
+        [
+            {"kind": "action_input", "label": "Chat source"},
+            {"path": ["input_source", "capture"], "label": "FiveM direct live capture", "kind": "choice",
+             "choices": ["auto", "off"],
+             "hint": "auto reads FiveM chat directly with zero extra software. Set to off to read only a log file."},
+            {"path": ["input_source", "source"], "label": "Fallback log type", "kind": "choice",
+             "choices": ["auto", "fivem", "ragemp"]},
+            {"path": ["input_source", "path"], "label": "Custom log file path", "kind": "text",
+             "hint": r"Leave blank to auto-detect (%LOCALAPPDATA%\GTAW-Log-Parser-FiveM\current-session.txt)."},
+            {"path": ["input_source", "auto_detect"], "label": "Auto-detect file on start", "kind": "bool"},
+            {"path": ["input_source", "use_watchdog"], "label": "Instant file notifications", "kind": "bool"},
+            {"path": ["input_source", "poll_interval"], "label": "Poll interval (seconds)", "kind": "float"},
+            {"path": ["input_source", "debounce_ms"], "label": "Settle delay (ms)", "kind": "int"},
+            {"path": ["input_source", "retry_attempts"], "label": "Read retries", "kind": "int"},
+            {"path": ["ui", "open_monitor"], "label": "Open app window on", "kind": "monitor"},
+        ],
+    ),
+    (
+        "divisions",
+        "Stations & Divisions",
+        "pin",
+        "Configurable LSPD station, beat range, callsign, and Reporting District (RD) routing for "
+        "South Central, West Valley, and Vinewood. Division supervisors (2A/L60-80) cover all divisions.",
+        [
+            {"path": ["divisions", "enabled"], "label": "Enable Station / Division routing", "kind": "bool",
+             "hint": "Maps callsigns, beat series, and locations to areas and builds station-prefixed 4-digit RDs."},
+            {"path": ["divisions", "patrol_filter"], "label": "Patrol area dispatch filter", "kind": "choice",
+             "choices": ["all", "assigned_plus_priority", "assigned_only"],
+             "hint": "all = hear every division; assigned_plus_priority = routine calls in your division + Code 3 citywide; assigned_only = your division only (panic always bypasses)."},
+            {"path": ["divisions", "active_division"], "label": "Active patrol division", "kind": "choice",
+             "choices": ["auto", "all", "south_central", "west_valley", "vinewood"],
+             "hint": "auto infers your division from your callsign's beat range or explicit mapping."},
+            {"path": ["divisions", "announce_division"], "label": "Announce division in call-outs", "kind": "bool",
+             "hint": "Opens dispatches with 'All West Valley units...' when the call's division is known."},
+            {"path": ["divisions", "supervisor_station_id"], "label": "Division Supervisor station ID", "kind": "text",
+             "hint": "Station digit for division-wide supervisor callsigns (e.g. 2 for 2A/L60, 2A/L70, 2A/L80)."},
+            {"path": ["divisions", "supervisor_beats"], "label": "Division Supervisor beat numbers", "kind": "int_list",
+             "hint": "Comma-separated beat numbers that oversee all patrol areas (e.g. 60, 70, 80)."},
+            {"path": ["divisions", "stations", "south_central", "station_id"], "label": "South Central — Station ID", "kind": "text"},
+            {"path": ["divisions", "stations", "south_central", "rd_prefix"], "label": "South Central — RD prefix", "kind": "text"},
+            {"path": ["divisions", "stations", "south_central", "beat_range"], "label": "South Central — Beat range", "kind": "beat_range",
+             "hint": "e.g. 30 - 39 (2A/L30..37, 2S/SL31..32)."},
+            {"path": ["divisions", "stations", "south_central", "explicit_callsigns"], "label": "South Central — Explicit callsigns", "kind": "list"},
+            {"path": ["divisions", "stations", "south_central", "districts"], "label": "South Central — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "west_valley", "station_id"], "label": "West Valley — Station ID", "kind": "text"},
+            {"path": ["divisions", "stations", "west_valley", "rd_prefix"], "label": "West Valley — RD prefix", "kind": "text"},
+            {"path": ["divisions", "stations", "west_valley", "beat_range"], "label": "West Valley — Beat range", "kind": "beat_range",
+             "hint": "e.g. 40 - 49 (2A/L40..47, 2S/SL41..42)."},
+            {"path": ["divisions", "stations", "west_valley", "explicit_callsigns"], "label": "West Valley — Explicit callsigns", "kind": "list",
+             "hint": "e.g. 2Q21, 2Q23."},
+            {"path": ["divisions", "stations", "west_valley", "districts"], "label": "West Valley — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "vinewood", "station_id"], "label": "Vinewood — Station ID", "kind": "text"},
+            {"path": ["divisions", "stations", "vinewood", "rd_prefix"], "label": "Vinewood — RD prefix", "kind": "text"},
+            {"path": ["divisions", "stations", "vinewood", "beat_range"], "label": "Vinewood — Beat range", "kind": "beat_range",
+             "hint": "e.g. 50 - 59 (2A/L50..57, 2S/SL51..52)."},
+            {"path": ["divisions", "stations", "vinewood", "explicit_callsigns"], "label": "Vinewood — Explicit callsigns", "kind": "list"},
+            {"path": ["divisions", "stations", "vinewood", "districts"], "label": "Vinewood — Districts", "kind": "list"},
+        ],
+    ),
+    (
+        "voice",
+        "Voice & TTS",
+        "mic",
+        "Neural dispatcher voice provider, ElevenLabs v4 model selection with live API model fetch, "
+        "alert tones, and pronunciation controls. Radio DSP shaping lives in Settings > Radio Audio.",
+        [
+            {"path": ["tts", "provider"], "label": "Voice provider", "kind": "choice",
+             "choices": ["edge", "elevenlabs", "pyttsx3", "google"]},
+            {"path": ["tts", "edge", "voice"], "label": "Edge neural voice", "kind": "choice",
+             "choices": EDGE_VOICES},
+            {"path": ["tts", "edge", "rate"], "label": "Edge speaking rate", "kind": "text",
+             "hint": "Examples: +0%, +8%, -5%."},
+            {"path": ["tts", "speak_digits"], "label": "Speak numbers digit-by-digit", "kind": "bool"},
+            {"path": ["tts", "normalize_audio"], "label": "Normalize audio loudness", "kind": "bool"},
+            {"path": ["tts", "allow_fallback"], "label": "Allow voice fallback on error", "kind": "bool"},
+            {"path": ["tts", "elevenlabs", "api_key"], "label": "ElevenLabs API key", "kind": "secret"},
+            {"path": ["tts", "elevenlabs", "voice_id"], "label": "ElevenLabs voice ID", "kind": "text"},
+            {"path": ["tts", "elevenlabs", "model_id"], "label": "ElevenLabs model", "kind": "elevenlabs_model",
+             "hint": "Default: eleven_v4. Click Fetch Models to pull all TTS models enabled on your account."},
+            {"path": ["tts", "elevenlabs", "stability"], "label": "ElevenLabs stability", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["tts", "elevenlabs", "similarity_boost"], "label": "ElevenLabs similarity", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["tts", "google", "voice_name"], "label": "Google Cloud voice", "kind": "choice",
+             "choices": GOOGLE_VOICES},
+            {"path": ["alert", "enabled"], "label": "Play alert tone before call-outs", "kind": "bool"},
+            {"path": ["alert", "scope"], "label": "Alert tone triggers on", "kind": "choice",
+             "choices": ["all", "priorities"]},
+            {"path": ["alert", "volume"], "label": "Alert tone volume", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["alert", "gap_ms"], "label": "Gap after alert (ms)", "kind": "int"},
+            {"path": ["alert", "path"], "label": "Custom alert audio file", "kind": "file",
+             "filetypes": [("Audio", ".wav .mp3 .ogg .flac"), ("All files", "*.*")]},
+        ],
+    ),
+    (
+        "radio_audio",
+        "Radio Audio",
+        "radio",
+        "Local police radio DSP filtering, speaker presence EQ, AGC compression, and PTT key-up tone.",
+        [
+            {"kind": "radio_preview_bar", "label": "Live preview"},
+            {"path": ["radiofx", "enabled"], "label": "Enable radio DSP processing", "kind": "bool"},
+            {"path": ["radiofx", "key_click"], "label": "PTT key-up tone", "kind": "bool",
+             "hint": "Plays the radio key-up tone before each broadcast (alert beeps remain clean)."},
+            {"path": ["radiofx", "filter_strength"], "label": "Filter & speaker strength", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["radiofx", "compression"], "label": "AGC compression", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["radiofx", "ptt_intensity"], "label": "PTT key-up volume", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["radiofx", "interference"], "label": "Interference / channel noise", "kind": "slider", "from": 0.0, "to": 1.0},
+            {"path": ["radiofx", "volume"], "label": "Radio output gain", "kind": "slider", "from": 0.2, "to": 1.4},
+            {"path": ["playback", "volume"], "label": "Master playback volume", "kind": "slider", "from": 0.0, "to": 1.2},
+            {"path": ["playback", "device"], "label": "Audio output device", "kind": "audio_device"},
+            {"path": ["playback", "max_queue"], "label": "Max queued broadcasts", "kind": "int"},
+        ],
+    ),
+    (
+        "ai_brain",
+        "Dispatch AI & Brain",
+        "chip",
+        "The deterministic offline Brain filters OOC chatter, pranks, and duplicates, tracks active "
+        "units, and promotes escalating updates. Dispatch AI optionally rewrites calls via OpenAI or Groq.",
+        [
+            {"path": ["brain", "enabled"], "label": "Enable smart Brain filter", "kind": "bool"},
+            {"path": ["brain", "threshold"], "label": "Broadcast score threshold", "kind": "int"},
+            {"path": ["brain", "priority_threshold"], "label": "Priority (Code 3) threshold", "kind": "int"},
+            {"path": ["brain", "repeat_window_sec"], "label": "Duplicate cooldown (sec)", "kind": "int"},
+            {"path": ["brain", "require_location"], "label": "Require usable location", "kind": "bool"},
+            {"path": ["brain", "log_decisions"], "label": "Log Brain suppressions", "kind": "bool"},
+            {"path": ["llm", "enabled"], "label": "Enable LSPD dispatch builder / AI", "kind": "bool"},
+            {"path": ["llm", "emergency_only"], "label": "Emergencies only (skip landline)", "kind": "bool"},
+            {"path": ["llm", "tac_referral"], "label": "Refer priority calls to TAC-1", "kind": "bool"},
+            {"path": ["llm", "repeat_location"], "label": "LSPD double-call location", "kind": "bool"},
+            {"path": ["llm", "base_url"], "label": "AI API Base URL", "kind": "text",
+             "hint": "OpenAI: https://api.openai.com/v1  |  Groq (free): https://api.groq.com/openai/v1"},
+            {"path": ["llm", "model"], "label": "AI model", "kind": "text"},
+            {"path": ["llm", "api_key"], "label": "AI API key (blank = free offline)", "kind": "secret"},
+            {"path": ["llm", "reasoning_effort"], "label": "Reasoning effort", "kind": "choice",
+             "choices": ["low", "medium", "high"]},
+            {"path": ["llm", "timeout"], "label": "AI timeout (seconds)", "kind": "int"},
+        ],
+    ),
+    (
+        "geo_alarms",
+        "Geography & Alarms",
+        "bell",
+        "San Andreas street/district typo correction, 4-digit RD speech, and Security Firm "
+        "property / vehicle alarm parsing (maps GTA V spawn codes cleanly).",
+        [
+            {"path": ["geo", "enabled"], "label": "Enable San Andreas gazetteer", "kind": "bool"},
+            {"path": ["geo", "correct_typos"], "label": "Auto-fix caller street typos", "kind": "bool"},
+            {"path": ["geo", "threshold"], "label": "Typo match confidence", "kind": "slider", "from": 0.65, "to": 0.95},
+            {"path": ["geo", "speak_rd"], "label": "Announce 4-digit Reporting District (RD)", "kind": "bool"},
+            {"path": ["flagging", "alarms", "enabled"], "label": "Flag property & hold-up alarms", "kind": "bool"},
+            {"path": ["flagging", "alarms", "vehicle"], "label": "Flag Security Firm vehicle alarms", "kind": "bool"},
+            {"path": ["flagging", "call_block", "enabled"], "label": "Parse 911 / MDC call cards", "kind": "bool"},
+            {"path": ["flagging", "panic_button"], "label": "React to officer panic buttons (Code 3)", "kind": "bool"},
+        ],
+    ),
+    (
+        "units",
+        "Unit Traffic & Call Signs",
+        "shield",
+        "Set your LSPD unit call signs (beat numbers automatically map your patrol division). "
+        "Features set to 'own' answer only your call signs.",
+        [
+            {"path": ["location", "callsigns"], "label": "Your unit call signs", "kind": "list",
+             "hint": "Comma-separated, e.g. 2L41, 2A31, 2SL42, 2Q21, 2A55."},
+            {"path": ["flagging", "require_callsigns"], "label": "Strict call sign ownership", "kind": "bool"},
+            {"path": ["flagging", "skip_own_names"], "label": "Skip character names", "kind": "list"},
+            {"path": ["flagging", "radio_traffic"], "label": "Read unit base-channel radio traffic", "kind": "bool"},
+            {"path": ["flagging", "ignore_channels"], "label": "Ignored chat channels", "kind": "list"},
+            {"path": ["flagging", "code_six", "enabled"], "label": "Acknowledge Code 6", "kind": "bool"},
+            {"path": ["flagging", "code_six", "scope"], "label": "Code 6 applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "code_six", "detail"], "label": "Code 6 detail level", "kind": "choice", "choices": ["detailed", "simple"]},
+            {"path": ["flagging", "code_seven", "enabled"], "label": "Acknowledge Code 7", "kind": "bool"},
+            {"path": ["flagging", "code_seven", "scope"], "label": "Code 7 applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "clear_ack", "enabled"], "label": "Acknowledge Clear / Start of Watch", "kind": "bool"},
+            {"path": ["flagging", "clear_ack", "scope"], "label": "Clear applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "cad_updates", "enabled"], "label": "Acknowledge CAD updates", "kind": "bool"},
+            {"path": ["flagging", "cad_updates", "scope"], "label": "CAD updates apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "opg", "enabled"], "label": "Acknowledge OPG (tow / flatbed)", "kind": "bool"},
+            {"path": ["flagging", "opg", "scope"], "label": "OPG applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "end_of_watch", "enabled"], "label": "Acknowledge End of Watch", "kind": "bool"},
+            {"path": ["flagging", "end_of_watch", "scope"], "label": "EOW applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "out_status", "enabled"], "label": "Acknowledge Out to / Out at", "kind": "bool"},
+            {"path": ["flagging", "out_status", "scope"], "label": "Out status applies to", "kind": "choice", "choices": ["own", "all"]},
+        ],
+    ),
+    (
+        "mdc",
+        "MDC Lookup",
+        "search",
+        "OPTIONAL and OFF by default. Reads Code 10 (name) and plate runs in radio chat and queries "
+        "GTA World's Web MDC read-only using your own browser login session (DPAPI encrypted).",
+        [
+            {"kind": "action_mdc", "label": "Web MDC session"},
+            {"kind": "action_mdc_toggle", "label": "MDC lookup master switch"},
+            {"path": ["mdc_lookup", "scope"], "label": "Lookups apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["mdc_lookup", "standby_ack"], "label": "Speak 'Copy, standby' immediately", "kind": "bool"},
+            {"path": ["mdc_lookup", "ai_read_page"], "label": "AI direct page reader", "kind": "bool"},
+            {"path": ["mdc_lookup", "cooldown_sec"], "label": "Cooldown between lookups (sec)", "kind": "int"},
+            {"path": ["mdc_lookup", "response_channel"], "label": "Response channel label", "kind": "text"},
+            {"path": ["mdc_lookup", "name_patterns"], "label": "Name lookup regex patterns", "kind": "lines"},
+            {"path": ["mdc_lookup", "plate_patterns"], "label": "Plate lookup regex patterns", "kind": "lines"},
+        ],
+    ),
+    (
+        "app",
+        "Hotkeys & System",
+        "settings",
+        "Global Start/Stop hotkeys while GTA V is focused, appearance theme, tray mode, secure bug "
+        "report relay endpoint, and update check settings.",
+        [
+            {"path": ["hotkeys", "enabled"], "label": "Enable global hotkeys", "kind": "bool"},
+            {"path": ["hotkeys", "start"], "label": "Start relay hotkey", "kind": "hotkey"},
+            {"path": ["hotkeys", "stop"], "label": "Stop relay hotkey", "kind": "hotkey"},
+            {"path": ["ui", "theme"], "label": "Appearance theme", "kind": "choice", "choices": ["dark", "light"]},
+            {"path": ["ui", "minimize_to_tray"], "label": "Minimize to system tray", "kind": "bool"},
+            {"path": ["ui", "recent_limit"], "label": "Max recent calls shown", "kind": "int"},
+            {"path": ["ui", "debug"], "label": "Debug mode (verbose diagnostics)", "kind": "bool"},
+            {"path": ["reporting", "endpoint_url"], "label": "Secure report relay URL (optional)", "kind": "text",
+             "hint": "Your deployed Cloudflare Worker URL (server/bug_report_worker.js). Never enter a Discord webhook here."},
+            {"path": ["updates", "enabled"], "label": "Allow GitHub update checks", "kind": "bool"},
+            {"path": ["updates", "check_on_start"], "label": "Check for updates on launch", "kind": "bool"},
+        ],
+    ),
+]
+
+
+class WallpaperHeroBanner(tk.Canvas):
+    HOLD_MS = 8500
+    FADE_STEPS = 14
+    FADE_STEP_MS = 40
+    _WALLPAPER_FOCAL_Y = {
+        "wallpaper_1.jpg": 0.72,
+        "wallpaper_2.jpg": 0.58,
+        "wallpaper_3.jpg": 0.56,
+        "wallpaper_4.jpg": 0.0,
+        "wallpaper_5.jpg": 0.02,
+    }
+
+    def __init__(self, parent, height: int = 440, on_quick_start=None, **kwargs):
+        super().__init__(
+            parent,
+            height=height,
+            bg="#060911",
+            highlightthickness=0,
+            bd=0,
+            **kwargs,
+        )
+        self._ch = height
+        self._cw = 950
+        self._on_quick_start = on_quick_start
+        self._raw_images: list["Image.Image"] = []
+        self._raw_names: list[str] = []
+        self._scaled_cache: dict[tuple[int, int, int], "Image.Image"] = {}
+        self._idx = 0
+        self._next_idx = 0
+        self._fade_step = 0
+        self._photo = None
+        self._active = True
+        self._hold_job = None
+        self._fade_job = None
+        self._resize_job = None
+        self._status_running = False
+        self._status_speaking = False
+
+        self._load_wallpapers()
+        self.bind("<Configure>", self._on_configure)
+        self.bind("<Button-1>", self._on_click)
+        self._render_current()
+        if len(self._raw_images) > 1:
+            self._schedule_hold()
+
+    def _wallpaper_dir(self) -> str:
+        if app_paths is not None:
+            return app_paths.resource_path("assets", "wallpapers")
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(base, "assets", "wallpapers")
+
+    def _load_wallpapers(self) -> None:
+        if not _PIL:
+            return
+        folder = self._wallpaper_dir()
+        if not os.path.isdir(folder):
+            return
+        exts = (".jpg", ".jpeg", ".png", ".webp")
+        files = sorted(
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if f.lower().endswith(exts)
+        )
+        for path in files:
+            try:
+                im = Image.open(path).convert("RGB")
+                self._raw_images.append(im)
+                self._raw_names.append(os.path.basename(path).lower())
+            except Exception:
+                continue
+
+    def set_active(self, active: bool) -> None:
+        self._active = bool(active)
+        if not self._active:
+            self._cancel_timers()
+        elif len(self._raw_images) > 1 and self._hold_job is None and self._fade_job is None:
+            self._schedule_hold()
+
+    def set_status(self, running: bool, speaking: bool) -> None:
+        if running != self._status_running or speaking != self._status_speaking:
+            self._status_running = running
+            self._status_speaking = speaking
+            self._draw_overlay_text()
+
+    def _cancel_timers(self) -> None:
+        for attr in ("_hold_job", "_fade_job"):
+            job = getattr(self, attr, None)
+            if job:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _schedule_hold(self) -> None:
+        self._cancel_timers()
+        if self._active and len(self._raw_images) > 1:
+            self._hold_job = self.after(self.HOLD_MS, self._begin_fade)
+
+    def _begin_fade(self, target_idx: int | None = None) -> None:
+        self._hold_job = None
+        if not self._active or len(self._raw_images) < 2:
+            return
+        self._next_idx = (
+            target_idx % len(self._raw_images)
+            if target_idx is not None
+            else (self._idx + 1) % len(self._raw_images)
+        )
+        if self._next_idx == self._idx:
+            self._schedule_hold()
+            return
+        self._fade_step = 0
+        self._step_fade()
+
+    def _step_fade(self) -> None:
+        if not self._active:
+            self._fade_job = None
+            return
+        self._fade_step += 1
+        alpha = min(1.0, self._fade_step / float(self.FADE_STEPS))
+        eased = alpha * alpha * (3.0 - 2.0 * alpha)
+        self._render_blended(self._idx, self._next_idx, eased)
+        if self._fade_step < self.FADE_STEPS:
+            self._fade_job = self.after(self.FADE_STEP_MS, self._step_fade)
+        else:
+            self._fade_job = None
+            self._idx = self._next_idx
+            self._draw_dots()
+            self._schedule_hold()
+
+    def _on_configure(self, event) -> None:
+        w = max(360, int(event.width))
+        h = max(200, int(event.height))
+        if abs(w - self._cw) < 4 and abs(h - self._ch) < 4:
+            return
+        self._cw, self._ch = w, h
+        if self._resize_job:
+            try:
+                self.after_cancel(self._resize_job)
+            except Exception:
+                pass
+        self._resize_job = self.after(80, self._handle_resize)
+
+    def _handle_resize(self) -> None:
+        self._resize_job = None
+        self._scaled_cache.clear()
+        self._render_current()
+        self._draw_dots()
+
+    def _get_framed(self, idx: int) -> "Image.Image":
+        key = (idx, self._cw, self._ch)
+        if key in self._scaled_cache:
+            return self._scaled_cache[key]
+        cw, ch = self._cw, self._ch
+        im = self._raw_images[idx]
+        iw, ih = im.size
+
+        scale = max(cw / float(iw), ch / float(ih))
+        nw = max(cw, int(round(iw * scale)))
+        nh = max(ch, int(round(ih * scale)))
+        resized = im.resize((nw, nh), Image.LANCZOS)
+
+        fname = self._raw_names[idx] if idx < len(self._raw_names) else ""
+        fy = self._WALLPAPER_FOCAL_Y.get(fname, 0.40)
+        left = max(0, (nw - cw) // 2)
+        top = int(round(max(0, nh - ch) * fy))
+        cropped = resized.crop((left, top, left + cw, top + ch))
+        arr = np.asarray(cropped, dtype=np.float32).copy()
+
+        obs = np.array([6.0, 9.0, 17.0], dtype=np.float32)
+
+        scrim_w = min(cw, max(1, int(cw * 0.56)))
+        sx = np.linspace(1.0, 0.0, scrim_w, dtype=np.float32)
+        scrim_a = (0.46 * (sx ** 1.5))[None, :, None]
+        arr[:, :scrim_w, :] = obs[None, None, :] * scrim_a + arr[:, :scrim_w, :] * (1.0 - scrim_a)
+
+        bot_h = min(ch, max(1, int(ch * 0.16)))
+        by = np.linspace(0.0, 1.0, bot_h, dtype=np.float32)
+        bot_a = (0.88 * (by ** 1.4))[:, None, None]
+        arr[-bot_h:, :, :] = obs[None, None, :] * bot_a + arr[-bot_h:, :, :] * (1.0 - bot_a)
+
+        out = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+        self._scaled_cache[key] = out
+        return out
+
+    def _render_current(self) -> None:
+        if not _PIL or not self._raw_images:
+            self.delete("all")
+            self._draw_overlay_text()
+            return
+        frame = self._get_framed(self._idx)
+        self._display_pil(frame)
+
+    def _render_blended(self, idx_a: int, idx_b: int, alpha: float) -> None:
+        if not _PIL or not self._raw_images:
+            return
+        a = self._get_framed(idx_a)
+        b = self._get_framed(idx_b)
+        blended = Image.blend(a, b, alpha)
+        self._display_pil(blended)
+
+    def _display_pil(self, pil_img: "Image.Image") -> None:
+        self._photo = ImageTk.PhotoImage(pil_img)
+        if not self.find_withtag("bg"):
+            self.create_image(0, 0, anchor="nw", image=self._photo, tags="bg")
+            self._draw_overlay_text()
+            self._draw_dots()
+        else:
+            self.itemconfigure("bg", image=self._photo)
+            self.tag_lower("bg")
+
+    def _draw_overlay_text(self) -> None:
+        self.delete("overlay")
+        x0 = 32
+        self.create_rectangle(x0, 128, x0 + 44, 132, fill="#38bdf8", outline="", tags="overlay")
+
+        self.create_text(
+            x0 + 2, 152, anchor="nw", text="911 Dispatch Relay",
+            fill="#04070d", font=("Segoe UI", 28, "bold"), tags="overlay",
+        )
+        t1 = self.create_text(
+            x0, 150, anchor="nw", text="911 Dispatch Relay",
+            fill="#f8fafc", font=("Segoe UI", 28, "bold"), tags="overlay",
+        )
+        bb = self.bbox(t1)
+        vx = (bb[2] + 12) if bb else (x0 + 340)
+        self.create_text(
+            vx + 2, 152, anchor="nw", text=f"v{APP_VERSION}",
+            fill="#04070d", font=("Segoe UI", 28, "bold"), tags="overlay",
+        )
+        self.create_text(
+            vx, 150, anchor="nw", text=f"v{APP_VERSION}",
+            fill="#3b82f6", font=("Segoe UI", 28, "bold"), tags="overlay",
+        )
+        sub_txt = "Local LSPD radio dispatch companion for GTA World FiveM."
+        self.create_text(
+            x0 + 2, 206, anchor="nw", text=sub_txt,
+            fill="#04070d", font=("Segoe UI", 12), tags="overlay",
+        )
+        self.create_text(
+            x0, 204, anchor="nw", text=sub_txt,
+            fill="#e2e8f0", font=("Segoe UI", 12), tags="overlay",
+        )
+
+        if self._status_speaking:
+            dot, lbl, bg_c = "#f59e0b", "ON AIR  •  SPEAKING", "#2a1f0a"
+        elif self._status_running:
+            dot, lbl, bg_c = "#10b981", "RELAY ACTIVE  •  LISTENING", "#0b2921"
+        else:
+            dot, lbl, bg_c = "#38bdf8", "STANDBY  •  CLICK TO START RELAY", "#0d1b33"
+        py0, py1 = 248, 284
+        px1 = x0 + 266
+        self.create_rectangle(x0, py0, px1, py1, fill=bg_c, outline="#24406b", width=1, tags=("overlay", "cta"))
+        self.create_oval(x0 + 12, py0 + 13, x0 + 22, py0 + 23, fill=dot, outline="", tags=("overlay", "cta"))
+        self.create_text(
+            x0 + 31, (py0 + py1) // 2, anchor="w", text=lbl,
+            fill="#e2e8f0", font=("Segoe UI", 9, "bold"), tags=("overlay", "cta"),
+        )
+
+    def _draw_dots(self) -> None:
+        self.delete("dots")
+        n = len(self._raw_images)
+        if n <= 1:
+            return
+        r = 4
+        gap = 14
+        total = n * gap
+        start_x = self._cw - total - 18
+        y = self._ch - 18
+        for i in range(n):
+            cx = start_x + i * gap
+            active = i == self._idx
+            col = "#38bdf8" if active else "#475569"
+            rx = r + 3 if active else r
+            self.create_oval(
+                cx - rx, y - r, cx + rx, y + r,
+                fill=col, outline="", tags=("dots", f"dot_{i}"),
+            )
+
+    def _on_click(self, event) -> None:
+        for item in self.find_overlapping(event.x - 4, event.y - 4, event.x + 4, event.y + 4):
+            tags = self.gettags(item)
+            for t in tags:
+                if t.startswith("dot_"):
+                    try:
+                        self._begin_fade(int(t.split("_", 1)[1]))
+                        return
+                    except Exception:
+                        pass
+            if "cta" in tags and callable(self._on_quick_start):
+                self._on_quick_start()
+                return
+
+    def shutdown(self) -> None:
+        self._active = False
+        self._cancel_timers()
 
 
 class DispatchApp(ctk.CTk):
@@ -343,391 +759,1255 @@ class DispatchApp(ctk.CTk):
         super().__init__()
         self.relay = relay
         self.save_config = save_config
-        self._log_lines: deque = deque(maxlen=300)
+
+        self._closing = False
+        self._log_lines: deque = deque(maxlen=400)
+        self._log_rendered_count = 0
+        self._log_version = 0
         self._recent_sig = None
-        self._preview_on = False
-        self._getters = []
-        self._nav_icons = {}
-        self._nav_labels = {}
-        self._sidebar_collapsed = bool(_get(relay.cfg, ["ui", "sidebar_collapsed"], False))
-        self._current_page = "dashboard"
+        self._preview_sig = None
+        self._last_debug_sig = None
         self._tray_icon = None
         self._last_open_monitor = None
-        self._last_debug = None
+        self._current_page = "home"
+        self._shown_page_key = None
+        self._shown_settings_frame = None
+        self._active_drawer_tab = "log"
+        self._active_settings_cat = "input"
+        self._active_tutorial_tab = "quickstart"
+        self._upd_found = None
+        self._upd_busy = False
 
-        theme = str(_get(relay.cfg, ["ui", "theme"], "light")).lower()
+        self._staged_cfg = copy.deepcopy(relay.cfg)
+        self._settings_dirty = False
+        self._cat_frames = {}
+        self._cat_getters = {}
+        self._search_frame = None
+        self._search_getters = []
+        self._tut_tab_frames = {}
+        self._radio_vars = {}
+        self._radio_desc_lbl = None
+        self._radio_include_alert = None
+        self._el_api_entry = None
+        self._el_model_menu = None
+        self._el_model_var = None
+        self._el_fetch_lbl = None
+        self._nav_icons = {}
+        self._cat_btns = {}
+
+        theme = str(_get(relay.cfg, ["ui", "theme"], "dark")).lower()
         if theme not in ("light", "dark"):
-            theme = "light"
+            theme = "dark"
+        self._theme_mode = theme
         ctk.set_appearance_mode(theme)
-        self.title(f"911 Dispatch Relay  v{APP_VERSION}")
-        self.geometry("1060x730")
-        self.minsize(960, 640)
-        self.configure(fg_color=PALETTE["page"])
 
-        self.f_title = ctk.CTkFont(family="Segoe UI", size=22, weight="bold")
-        self.f_h = ctk.CTkFont(family="Segoe UI", size=15, weight="bold")
+        self.title(f"911 Dispatch Relay v{APP_VERSION}")
+        self.geometry("1200x800")
+        self.minsize(1020, 680)
+        self.configure(fg_color=PALETTE["page"])
+        self._apply_window_icon()
+
+        self.f_hero = ctk.CTkFont(family="Segoe UI", size=24, weight="bold")
+        self.f_title = ctk.CTkFont(family="Segoe UI", size=18, weight="bold")
+        self.f_h = ctk.CTkFont(family="Segoe UI", size=14, weight="bold")
         self.f_b = ctk.CTkFont(family="Segoe UI", size=13)
         self.f_bb = ctk.CTkFont(family="Segoe UI", size=13, weight="bold")
         self.f_s = ctk.CTkFont(family="Segoe UI", size=11)
-        self.f_mono = ctk.CTkFont(family="Consolas", size=12)
+        self.f_sb = ctk.CTkFont(family="Segoe UI", size=11, weight="bold")
+        self.f_kpi = ctk.CTkFont(family="Segoe UI", size=22, weight="bold")
+        self.f_mono = ctk.CTkFont(family="Consolas", size=11)
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
         self._build_sidebar()
-        self._container = ctk.CTkFrame(self, fg_color="transparent")
-        self._container.grid(row=0, column=1, sticky="nsew")
-        self._container.grid_rowconfigure(0, weight=1)
-        self._container.grid_columnconfigure(0, weight=1)
+
+        right = ctk.CTkFrame(self, fg_color=PALETTE["page"])
+        right.grid(row=0, column=1, sticky="nsew")
+        right.grid_rowconfigure(0, weight=1)
+        right.grid_columnconfigure(0, weight=1)
+
+        self._container = ctk.CTkFrame(right, fg_color=PALETTE["page"])
+        self._container.grid(row=0, column=0, sticky="nsew")
+
+        self._build_footer(right)
 
         self._pages = {}
-        self._pages["dashboard"] = self._build_dashboard()
+        self._pages["home"] = self._build_home_dashboard()
+        self._pages["command"] = self._build_command_center()
         self._pages["tutorial"] = self._build_tutorial()
         self._pages["settings"] = self._build_settings()
-        self._pages["bugs"] = self._build_bugs()
+        self._pages["bugs"] = self._build_diagnostics()
         self._pages["about"] = self._build_about()
 
-        self.relay.set_log_callback(self._log_lines.append)
-        self._apply_sidebar_state()
-        self._show("dashboard")
+        for p in self._pages.values():
+            p.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+
+        self.relay.set_log_callback(self._on_relay_log)
+        self._show("home")
         self._refresh_target()
+        self._refresh_readiness_checklist()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Unmap>", self._on_unmap)
-        self.after(300, self._tick)
-        self.after(160, lambda: self._apply_open_monitor(force=True))
+        self.after(220, self._prewarm_settings)
+        self.after(350, self._tick)
+        self.after(180, lambda: self._apply_open_monitor(force=True))
 
-    def _icon(self, name, size=18, color=IC_DARK):
+
+    def _apply_window_icon(self):
+        try:
+            ico = (
+                app_paths.resource_path("assets", "app.ico")
+                if app_paths is not None
+                else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app.ico")
+            )
+            if os.path.exists(ico):
+                self.iconbitmap(ico)
+        except Exception:
+            pass
+
+    def _safe_after(self, fn):
+        if self._closing:
+            return
+        try:
+            self.after(0, fn)
+        except Exception:
+            pass
+
+    def _on_relay_log(self, line: str):
+        self._log_lines.append(line)
+        self._log_version += 1
+
+    def _icon(self, name, size=17, color=IC_MUTED):
         if icons is None:
             return None
-        dark = {IC_DARK: IC_DARK_ON, IC_PRIMARY: IC_PRIMARY_ON,
-                IC_WHITE: IC_WHITE}.get(color, color)
+        dark = {IC_MUTED: IC_MUTED_ON, IC_CYAN: IC_CYAN_ON, IC_WHITE: IC_WHITE}.get(color, color)
         try:
             return icons.get_ctk_image(name, size, color, dark)
         except Exception:
-            try:
-                return icons.get_ctk_image(name, size, color)
-            except Exception:
-                return None
+            return None
 
-    def _card(self, parent):
-        return ctk.CTkFrame(parent, corner_radius=14, fg_color=PALETTE["card"],
-                            border_width=1, border_color=PALETTE["border"])
+    def _card(self, parent, alt: bool = False, radius: int = 12):
+        return ctk.CTkFrame(
+            parent,
+            corner_radius=radius,
+            fg_color=PALETTE["card_alt"] if alt else PALETTE["card"],
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+
 
     def _build_sidebar(self):
-        bar = ctk.CTkFrame(self, width=228, corner_radius=0, fg_color=PALETTE["sidebar"],
-                           border_width=0)
+        bar = ctk.CTkFrame(self, width=228, corner_radius=0, fg_color=PALETTE["sidebar"])
         bar.grid(row=0, column=0, sticky="nsew")
         bar.grid_propagate(False)
         bar.grid_rowconfigure(8, weight=1)
         bar.grid_columnconfigure(0, weight=1)
         self._sidebar = bar
 
-        self._collapse_btn = ctk.CTkButton(
-            bar, text="\u00ab", width=34, height=30, corner_radius=8, font=self.f_bb,
-            fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-            hover_color=PALETTE["primary_hover"], command=self._toggle_sidebar)
-        self._collapse_btn.grid(row=0, column=0, padx=14, pady=(14, 2), sticky="e")
+        brand = ctk.CTkFrame(bar, fg_color="transparent")
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(20, 18))
+        brand.grid_columnconfigure(1, weight=1)
 
-        self._side_logo = ctk.CTkLabel(bar, text="", image=self._icon("siren", 46, IC_PRIMARY),
-                                       anchor="center")
-        self._side_logo.grid(row=1, column=0, pady=(8, 4), padx=22, sticky="ew")
-        self._side_title = ctk.CTkLabel(bar, text="Dispatch Relay", font=self.f_title,
-                                        text_color=PALETTE["text"], anchor="center")
-        self._side_title.grid(row=2, column=0, padx=12, sticky="ew")
-        self._side_subtitle = ctk.CTkLabel(bar, text="GTA World \u2022 local only", font=self.f_s,
-                                           text_color=PALETTE["muted"], anchor="center")
-        self._side_subtitle.grid(row=3, column=0, padx=12, sticky="ew", pady=(0, 18))
+        logo = icons.get_app_logo(44, mono=True) if icons is not None else None
+        ctk.CTkLabel(
+            brand, text="" if logo else "911", image=logo, font=self.f_h, text_color=PALETTE["text"]
+        ).grid(row=0, column=0, rowspan=2, padx=(0, 12), sticky="w")
+        ctk.CTkLabel(
+            brand, text="Dispatch Relay", font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+            text_color=PALETTE["text"], anchor="w",
+        ).grid(row=0, column=1, sticky="sw")
+        ctk.CTkLabel(
+            brand, text=f"v{APP_VERSION}", font=self.f_s,
+            text_color=PALETTE["muted"], anchor="w",
+        ).grid(row=1, column=1, sticky="nw")
 
         self._nav_btns = {}
-        for i, (key, label, icon) in enumerate([
-            ("dashboard", "Dashboard", "dashboard"),
-            ("tutorial", "Tutorial", "book"),
+        nav_items = [
+            ("home", "Dashboard", "home"),
+            ("command", "Command Center", "radio"),
+            ("tutorial", "Tutorial & Guide", "book"),
             ("settings", "Settings", "settings"),
-            ("bugs", "Report a bug", "flag"),
-            ("about", "About", "info"),
-        ]):
-            self._nav_labels[key] = label
-            self._nav_icons[key] = (self._icon(icon, 18, IC_DARK), self._icon(icon, 18, IC_WHITE))
+            ("bugs", "Diagnostics", "pulse"),
+            ("about", "About & Updates", "info"),
+        ]
+        for idx, (key, label, ic) in enumerate(nav_items):
+            self._nav_icons[key] = (
+                self._icon(ic, 16, IC_MUTED),
+                self._icon(ic, 16, IC_WHITE),
+            )
             b = ctk.CTkButton(
-                bar, text=f"  {label}", anchor="w", height=44, corner_radius=10,
-                font=self.f_bb, fg_color="transparent", text_color=PALETTE["text"],
-                hover_color=PALETTE["card_alt"], image=self._nav_icons[key][0], compound="left",
-                command=lambda k=key: self._show(k))
-            b.grid(row=4 + i, column=0, padx=14, pady=3, sticky="ew")
+                bar,
+                text=f"  {label}",
+                anchor="w",
+                height=40,
+                corner_radius=9,
+                font=self.f_bb,
+                fg_color="transparent",
+                text_color=PALETTE["text_soft"],
+                hover_color=PALETTE["card_alt"],
+                image=self._nav_icons[key][0],
+                compound="left",
+                command=lambda k=key: self._show(k),
+            )
+            b.grid(row=1 + idx, column=0, padx=14, pady=3, sticky="ew")
             self._nav_btns[key] = b
 
-        self._side_status = ctk.CTkLabel(bar, text="\u25cb  Idle", font=self.f_bb,
-                                         text_color=PALETTE["idle"])
-        self._side_status.grid(row=9, column=0, padx=22, pady=(0, 6), sticky="w")
-        self._side_queue = ctk.CTkLabel(bar, text="queue: 0", font=self.f_s,
-                                        text_color=PALETTE["muted"])
-        self._side_queue.grid(row=10, column=0, padx=22, pady=(0, 22), sticky="w")
+        foot = ctk.CTkFrame(
+            bar, corner_radius=10, fg_color=PALETTE["card"],
+            border_width=1, border_color=PALETTE["border"],
+        )
+        foot.grid(row=9, column=0, padx=14, pady=(8, 16), sticky="ew")
+        foot.grid_columnconfigure(0, weight=1)
 
-    def _toggle_sidebar(self):
-        self._sidebar_collapsed = not self._sidebar_collapsed
-        self._apply_sidebar_state()
-        try:
-            _set(self.relay.cfg, ["ui", "sidebar_collapsed"], self._sidebar_collapsed)
-            self.save_config(self.relay.cfg, self.relay.config_path)
-        except Exception:
-            pass
+        self._side_status = ctk.CTkLabel(
+            foot, text="\u25cf  Idle", font=self.f_bb, text_color=PALETTE["idle"], anchor="w"
+        )
+        self._side_status.grid(row=0, column=0, padx=12, pady=(10, 2), sticky="w")
+        self._side_unit = ctk.CTkLabel(
+            foot, text="Unit: All units", font=self.f_s, text_color=PALETTE["muted"], anchor="w"
+        )
+        self._side_unit.grid(row=1, column=0, padx=12, pady=0, sticky="w")
+        self._side_queue = ctk.CTkLabel(
+            foot, text="Queue: 0  |  Local only", font=self.f_s, text_color=PALETTE["muted"], anchor="w"
+        )
+        self._side_queue.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="w")
 
-    def _apply_sidebar_state(self):
-        collapsed = self._sidebar_collapsed
-        try:
-            self._sidebar.configure(width=66 if collapsed else 228)
-        except Exception:
-            pass
-        if collapsed:
-            self._side_title.grid_remove()
-            self._side_subtitle.grid_remove()
-            self._side_queue.grid_remove()
-        else:
-            self._side_title.grid()
-            self._side_subtitle.grid()
-            self._side_queue.grid()
-        for key, b in self._nav_btns.items():
-            if collapsed:
-                b.configure(text="", anchor="center", compound="top")
-            else:
-                b.configure(text=f"  {self._nav_labels[key]}", anchor="w", compound="left")
-        self._collapse_btn.configure(text="\u00bb" if collapsed else "\u00ab")
-        # Only re-highlight the nav button here; do NOT touch the page area, or
-        self._highlight_nav(self._current_page)
+        ctk.CTkFrame(bar, width=1, fg_color=PALETTE["border"]).place(
+            relx=1.0, rely=0.0, relheight=1.0, anchor="ne"
+        )
 
-    def _show(self, key):
+    def _build_footer(self, parent):
+        foot = ctk.CTkFrame(parent, height=34, corner_radius=0, fg_color=PALETTE["sidebar"])
+        foot.grid(row=1, column=0, sticky="ew")
+        foot.grid_columnconfigure(0, weight=1)
+        ctk.CTkFrame(foot, height=1, fg_color=PALETTE["border"]).place(relx=0.0, rely=0.0, relwidth=1.0)
+
+        ctk.CTkLabel(
+            foot,
+            text=f"911 Dispatch Relay  v{APP_VERSION}   |   \u00a9 2026 _covxx_",
+            font=self.f_s,
+            text_color=PALETTE["muted"],
+        ).grid(row=0, column=0, sticky="w", padx=22, pady=6)
+
+        links = ctk.CTkFrame(foot, fg_color="transparent")
+        links.grid(row=0, column=1, sticky="e", padx=18, pady=4)
+        ctk.CTkButton(
+            links, text="GitHub", width=64, height=24, corner_radius=6, font=self.f_s,
+            fg_color="transparent", text_color=PALETTE["muted"], hover_color=PALETTE["card_alt"],
+            command=lambda: webbrowser.open("https://github.com/coopik/GTAW-Dispatch-Relay"),
+        ).pack(side="left", padx=4)
+        ctk.CTkButton(
+            links, text="Discord: _covxx_", width=116, height=24, corner_radius=6, font=self.f_s,
+            fg_color="transparent", text_color=PALETTE["muted"], hover_color=PALETTE["card_alt"],
+            command=lambda: self._show("bugs"),
+        ).pack(side="left", padx=2)
+
+    def _show(self, key: str):
+        page = self._pages.get(key)
         self._current_page = key
-        for k, page in self._pages.items():
-            if k == key:
-                page.grid(row=0, column=0, sticky="nsew")
-            else:
-                page.grid_remove()
+        if page is not None:
+            page.lift()
+        self._shown_page_key = key
         self._highlight_nav(key)
+        if hasattr(self, "_hero_banner"):
+            self._hero_banner.set_active(key == "home")
+        if key == "tutorial":
+            self._refresh_readiness_checklist()
+        elif key == "bugs":
+            self._render_debug(force=True)
+        elif key == "command":
+            self._render_recent()
+            self._render_drawer(force=True)
 
-    def _highlight_nav(self, key):
+    def _jump_to_settings(self, cat_id: str):
+        try:
+            if getattr(self, "_search_var", None) is not None and self._search_var.get():
+                self._search_var.set("")
+        except Exception:
+            pass
+        self._select_settings_category(cat_id, commit_current=True)
+        self._show("settings")
+
+    def _highlight_nav(self, key: str):
         for k, b in self._nav_btns.items():
             active = k == key
-            dark, white = self._nav_icons.get(k, (None, None))
-            b.configure(fg_color=PALETTE["primary"] if active else "transparent",
-                        text_color="#ffffff" if active else PALETTE["text"],
-                        hover_color=PALETTE["primary_hover"] if active else PALETTE["card_alt"],
-                        image=white if active else dark)
+            muted_ic, white_ic = self._nav_icons.get(k, (None, None))
+            b.configure(
+                fg_color=PALETTE["primary"] if active else "transparent",
+                text_color="#ffffff" if active else PALETTE["text_soft"],
+                hover_color=PALETTE["primary_hover"] if active else PALETTE["card_alt"],
+                image=white_ic if active else muted_ic,
+            )
 
-    def _build_dashboard(self):
-        page = ctk.CTkScrollableFrame(self._container, fg_color="transparent")
+
+    def _build_home_dashboard(self):
+        page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
+        page.grid_columnconfigure(0, weight=1)
+
+        self._hero_banner = WallpaperHeroBanner(
+            page, height=440, on_quick_start=self._toggle_relay_quick
+        )
+        self._hero_banner.grid(row=0, column=0, sticky="ew")
+
+        quick_row = ctk.CTkFrame(page, fg_color="transparent")
+        quick_row.grid(row=1, column=0, sticky="ew", padx=24, pady=(14, 10))
+        for col in range(3):
+            quick_row.grid_columnconfigure(col, weight=1, uniform="qnav")
+
+        self._make_quick_tile(
+            quick_row, 0, "walkie", "Command Center", "Manage units, channels and calls",
+            lambda: self._show("command"),
+        )
+        self._make_quick_tile(
+            quick_row, 1, "book", "Tutorial & Guide", "Learn features and setup",
+            lambda: self._show("tutorial"),
+        )
+        self._make_quick_tile(
+            quick_row, 2, "pulse", "Diagnostics", "Run system checks and troubleshoot",
+            lambda: self._show("bugs"),
+        )
+
+        bento = ctk.CTkFrame(page, fg_color="transparent")
+        bento.grid(row=2, column=0, sticky="ew", padx=24, pady=6)
+        bento.grid_columnconfigure(0, weight=3)
+        bento.grid_columnconfigure(1, weight=2)
+
+        about_card = self._card(bento)
+        about_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        about_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            about_card, text=f"  About v{APP_VERSION}", font=self.f_title, text_color=PALETTE["text"],
+            image=self._icon("info", 18, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 8))
+
+        ctk.CTkLabel(
+            about_card,
+            text="Local LSPD radio dispatch companion for GTA World FiveM.\n"
+                 "Reads chat read-only, filters with the offline Brain, maps San Andreas\n"
+                 "streets, divisions, stations & vehicles, and plays authentic local DSP\n"
+                 "radio call-outs strictly to your own speakers.",
+            font=self.f_b, text_color=PALETTE["text_soft"], anchor="w", justify="left", wraplength=480,
+        ).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
+
+        self._home_patrol_pill = ctk.CTkLabel(
+            about_card,
+            text="  Patrol Area: All Divisions  •  Voice: Edge Neural  ",
+            font=self.f_sb,
+            fg_color=PALETTE["card_alt"],
+            text_color=PALETTE["cyan"],
+            corner_radius=7,
+            height=26,
+        )
+        self._home_patrol_pill.grid(row=2, column=0, sticky="w", padx=20, pady=(0, 18))
+
+        upd_card = self._card(bento)
+        upd_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        upd_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            upd_card, text="  Software Updates", font=self.f_title, text_color=PALETTE["text"],
+            image=self._icon("download", 18, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 8))
+
+        self._home_upd_status = ctk.CTkLabel(
+            upd_card,
+            text=f"Running v{APP_VERSION}. Click below to check GitHub for updates.",
+            font=self.f_b, text_color=PALETTE["text_soft"], anchor="w", justify="left", wraplength=310,
+        )
+        self._home_upd_status.grid(row=1, column=0, sticky="w", padx=20, pady=(0, 14))
+
+        upd_btns = ctk.CTkFrame(upd_card, fg_color="transparent")
+        upd_btns.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 18))
+        self._home_upd_btn = ctk.CTkButton(
+            upd_btns, text="  Check for Updates", height=38, corner_radius=9, font=self.f_bb,
+            fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+            image=self._icon("reload", 15, IC_WHITE), compound="left",
+            command=lambda: self._check_updates(manual=True, popup=False),
+        )
+        self._home_upd_btn.pack(side="left")
+
+        self._home_upd_install = ctk.CTkButton(
+            upd_btns, text="Install", width=96, height=38, corner_radius=9, font=self.f_bb,
+            fg_color=PALETTE["start"], hover_color=PALETTE["start_hover"], text_color="#ffffff",
+            command=self._do_install_update,
+        )
+
+        priv = self._card(page)
+        priv.grid(row=3, column=0, sticky="ew", padx=24, pady=(8, 20))
+        priv.grid_columnconfigure(0, weight=1)
+
+        left_p = ctk.CTkFrame(priv, fg_color="transparent")
+        left_p.grid(row=0, column=0, sticky="nsew", padx=(20, 12), pady=16)
+        ctk.CTkLabel(
+            left_p, text="  Privacy & Support", font=self.f_title, text_color=PALETTE["text"],
+            image=self._icon("shield", 18, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+        ctk.CTkLabel(
+            left_p,
+            text="100% read-only local operation: never reads game memory, never writes to GTA V or FiveM, and never transmits anything in-game.\n"
+                 "Found a bug or have a suggestion? DM _covxx_ on Discord or submit a validated report from Diagnostics.",
+            font=self.f_b, text_color=PALETTE["text_soft"], anchor="w", justify="left", wraplength=640,
+        ).grid(row=1, column=0, sticky="w")
+
+        badge_box = ctk.CTkFrame(
+            priv, corner_radius=9, fg_color=PALETTE["card_alt"],
+            border_width=1, border_color=PALETTE["border"],
+        )
+        badge_box.grid(row=0, column=1, sticky="e", padx=(8, 20), pady=16)
+        ctk.CTkLabel(
+            badge_box, text="  LOCAL DSP AUDIO", font=self.f_sb, text_color=PALETTE["cyan"],
+            image=self._icon("radio", 14, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, padx=14, pady=(10, 2), sticky="w")
+        ctk.CTkLabel(
+            badge_box, text="Read-Only  •  Zero Memory Access", font=self.f_s, text_color=PALETTE["muted"],
+        ).grid(row=1, column=0, padx=14, pady=(0, 10), sticky="w")
+
+        return page
+
+    def _make_quick_tile(self, parent, col: int, icon_name: str, title: str, subtitle: str, cmd):
+        tile = self._card(parent, radius=11)
+        tile.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 7, 0 if col == 2 else 7))
+        tile.grid_columnconfigure(1, weight=1)
+
+        ic_lbl = ctk.CTkLabel(tile, text="", image=self._icon(icon_name, 26, IC_CYAN))
+        ic_lbl.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=16)
+
+        t_lbl = ctk.CTkLabel(tile, text=title, font=self.f_h, text_color=PALETTE["text"], anchor="w")
+        t_lbl.grid(row=0, column=1, sticky="sw", pady=(14, 0))
+
+        s_lbl = ctk.CTkLabel(tile, text=subtitle, font=self.f_s, text_color=PALETTE["muted"], anchor="w")
+        s_lbl.grid(row=1, column=1, sticky="nw", pady=(0, 14))
+
+        chev = ctk.CTkLabel(tile, text="\u203a", font=ctk.CTkFont(size=20), text_color=PALETTE["muted"])
+        chev.grid(row=0, column=2, rowspan=2, padx=(8, 16))
+
+        def _enter(_e):
+            tile.configure(border_color=PALETTE["border_glow"], fg_color=PALETTE["card_alt"])
+            chev.configure(text_color=PALETTE["cyan"])
+
+        def _leave(_e):
+            tile.configure(border_color=PALETTE["border"], fg_color=PALETTE["card"])
+            chev.configure(text_color=PALETTE["muted"])
+
+        def _click(_e):
+            cmd()
+
+        for w in (tile, ic_lbl, t_lbl, s_lbl, chev):
+            w.configure(cursor="hand2")
+            w.bind("<Enter>", _enter)
+            w.bind("<Leave>", _leave)
+            w.bind("<Button-1>", _click)
+
+    def _toggle_relay_quick(self):
+        if self.relay.is_running():
+            self.relay.stop()
+        else:
+            self._do_start()
+
+
+    def _build_command_center(self):
+        page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
         page.grid_columnconfigure(0, weight=1)
 
         head = ctk.CTkFrame(page, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=26, pady=(22, 8))
+        head.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 8))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(head, text="Dashboard", font=self.f_title,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
-        self._build_theme_toggle(head).grid(row=0, column=1, sticky="e")
 
-        sc = self._card(page)
-        sc.grid(row=1, column=0, sticky="ew", padx=26, pady=8)
-        sc.grid_columnconfigure(1, weight=1)
-        self._status_dot = ctk.CTkLabel(sc, text="\u25cf", font=ctk.CTkFont(size=30),
-                                        text_color=PALETTE["idle"])
-        self._status_dot.grid(row=0, column=0, rowspan=2, padx=(22, 10), pady=18)
-        self._status_text = ctk.CTkLabel(sc, text="Idle", font=self.f_title,
-                                         text_color=PALETTE["text"])
-        self._status_text.grid(row=0, column=1, sticky="w", pady=(18, 0))
-        self._status_sub = ctk.CTkLabel(sc, text="Not watching", font=self.f_b,
-                                        text_color=PALETTE["muted"])
-        self._status_sub.grid(row=1, column=1, sticky="w", pady=(0, 18))
+        tw = ctk.CTkFrame(head, fg_color="transparent")
+        tw.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(tw, text="Command Center", font=self.f_hero, text_color=PALETTE["text"]).pack(side="left")
+        self._capture_badge = ctk.CTkLabel(
+            tw, text="  STANDBY  ", font=self.f_sb,
+            fg_color=PALETTE["card"], text_color=PALETTE["muted"], corner_radius=7, height=24,
+        )
+        self._capture_badge.pack(side="left", padx=(12, 0))
 
-        self._start_btn = ctk.CTkButton(sc, text="  Start", width=124, height=46,
-                                        corner_radius=12, font=self.f_h,
-                                        fg_color=PALETTE["start"], hover_color=PALETTE["start_hover"],
-                                        image=self._icon("play", 18, IC_WHITE), compound="left",
-                                        command=self._do_start)
-        self._start_btn.grid(row=0, column=2, rowspan=2, padx=(10, 8), pady=18)
-        self._stop_btn = ctk.CTkButton(sc, text="  Stop", width=124, height=46,
-                                       corner_radius=12, font=self.f_h,
-                                       fg_color=PALETTE["stop"], hover_color=PALETTE["stop_hover"],
-                                       image=self._icon("stop", 18, IC_WHITE), compound="left",
-                                       command=self.relay.stop)
-        self._stop_btn.grid(row=0, column=3, rowspan=2, padx=(0, 22), pady=18)
+        div_ctl = ctk.CTkFrame(head, fg_color="transparent")
+        div_ctl.grid(row=0, column=1, sticky="e")
+        ctk.CTkLabel(div_ctl, text="Patrol:", font=self.f_sb, text_color=PALETTE["muted"]).pack(side="left", padx=(0, 6))
+        self._quick_div_var = tk.StringVar(value=self._quick_div_label())
+        self._quick_div_menu = ctk.CTkOptionMenu(
+            div_ctl,
+            values=["Auto (Callsign)", "All Divisions", "West Valley", "South Central", "Vinewood"],
+            variable=self._quick_div_var,
+            width=150,
+            height=30,
+            font=self.f_s,
+            fg_color=PALETTE["card"],
+            button_color=PALETTE["primary"],
+            button_hover_color=PALETTE["primary_hover"],
+            text_color=PALETTE["text"],
+            command=self._on_quick_division_change,
+        )
+        self._quick_div_menu.pack(side="left", padx=(0, 6))
 
-        self._build_credits_card(page, 2)
+        self._quick_filter_var = tk.StringVar(value=self._quick_filter_label())
+        self._quick_filter_menu = ctk.CTkOptionMenu(
+            div_ctl,
+            values=["Hear All", "Div + Code 3", "Div Only"],
+            variable=self._quick_filter_var,
+            width=120,
+            height=30,
+            font=self.f_s,
+            fg_color=PALETTE["card"],
+            button_color=PALETTE["neutral"],
+            button_hover_color=PALETTE["neutral_hover"],
+            text_color=PALETTE["text"],
+            command=self._on_quick_filter_change,
+        )
+        self._quick_filter_menu.pack(side="left")
 
-        cc = self._card(page)
-        cc.grid(row=3, column=0, sticky="ew", padx=26, pady=8)
-        cc.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(cc, text="Chat log input", font=self.f_h,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w", padx=22, pady=(16, 2))
-        ctk.CTkLabel(cc, text="Reads FiveM's chat directly while you play. No other software needed.",
-                     font=self.f_s, text_color=PALETTE["muted"]).grid(
-            row=1, column=0, sticky="w", padx=22, pady=(0, 6))
-        self._target_lbl = ctk.CTkLabel(cc, text="", font=self.f_mono,
-                                        text_color=PALETTE["muted"], anchor="w",
-                                        justify="left", wraplength=620)
-        self._target_lbl.grid(row=2, column=0, sticky="w", padx=22, pady=(0, 8))
+        hero = self._card(page)
+        hero.grid(row=1, column=0, sticky="ew", padx=24, pady=6)
+        hero.grid_columnconfigure(1, weight=1)
 
-        row = ctk.CTkFrame(cc, fg_color="transparent")
-        row.grid(row=3, column=0, sticky="w", padx=18, pady=(0, 8))
-        ctk.CTkButton(row, text="  Detect file", width=150, height=40,
-                      corner_radius=10, font=self.f_bb, fg_color=PALETTE["primary"],
-                      hover_color=PALETTE["primary_hover"],
-                      image=self._icon("target", 16, IC_WHITE), compound="left",
-                      command=self._do_detect).grid(row=0, column=0, padx=4)
-        ctk.CTkButton(row, text="  Browse...", width=130, height=40, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"], image=self._icon("search", 16, IC_DARK),
-                      compound="left", command=self._do_browse).grid(row=0, column=1, padx=4)
-        ctk.CTkButton(row, text="  Test Voice", width=140, height=40, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"], image=self._icon("mic", 16, IC_DARK),
-                      compound="left", command=self._do_test).grid(row=0, column=2, padx=4)
-        self._preview_btn = ctk.CTkButton(row, text="  Show Chat", width=140, height=40,
-                                          corner_radius=10, font=self.f_bb, fg_color=PALETTE["neutral"],
-                                          text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
-                                          image=self._icon("scan", 16, IC_DARK), compound="left",
-                                          command=self._toggle_preview)
-        self._preview_btn.grid(row=0, column=3, padx=4)
-        self._clear_chat_btn = ctk.CTkButton(row, text="  Clear Log", width=130, height=40,
-                                             corner_radius=10, font=self.f_bb,
-                                             fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                                             hover_color=PALETTE["neutral_hover"],
-                                             image=self._icon("reload", 16, IC_DARK),
-                                             compound="left", command=self._do_clear_chat)
-        self._clear_chat_btn.grid(row=0, column=4, padx=4)
-        self._preview_box = ctk.CTkTextbox(cc, height=150, font=self.f_mono, corner_radius=10,
-                                          fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-                                          border_width=0, wrap="none")
-        self._preview_box.grid(row=4, column=0, sticky="ew", padx=22, pady=(0, 16))
-        self._make_readonly(self._preview_box)
-        self._preview_box.grid_remove()
+        self._status_beacon = ctk.CTkFrame(hero, width=6, height=48, corner_radius=3, fg_color=PALETTE["idle"])
+        self._status_beacon.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=14)
 
-        rechead = ctk.CTkFrame(page, fg_color="transparent")
-        rechead.grid(row=4, column=0, sticky="ew", padx=30, pady=(10, 2))
-        rechead.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(rechead, text="Recent calls", font=self.f_h,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(rechead, text="Clear", width=70, height=28, corner_radius=8, font=self.f_s,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=self._clear_recent).grid(row=0, column=1, sticky="e")
-        self._recent_frame = ctk.CTkScrollableFrame(page, height=220, fg_color=PALETTE["card"],
-                                                    corner_radius=14, border_width=1,
-                                                    border_color=PALETTE["border"])
-        self._recent_frame.grid(row=5, column=0, sticky="ew", padx=26, pady=4)
+        self._status_text = ctk.CTkLabel(hero, text="IDLE", font=self.f_title, text_color=PALETTE["text"])
+        self._status_text.grid(row=0, column=1, sticky="sw", pady=(14, 0))
+        self._status_sub = ctk.CTkLabel(
+            hero, text="Press Start Relay to monitor GTA World chat", font=self.f_b, text_color=PALETTE["muted"]
+        )
+        self._status_sub.grid(row=1, column=1, sticky="nw", pady=(0, 14))
+
+        ctl = ctk.CTkFrame(hero, fg_color="transparent")
+        ctl.grid(row=0, column=2, rowspan=2, padx=(10, 16), pady=12, sticky="e")
+
+        self._start_btn = ctk.CTkButton(
+            ctl, text="  Start Relay", width=132, height=40, corner_radius=9, font=self.f_h,
+            fg_color=PALETTE["start"], hover_color=PALETTE["start_hover"], text_color="#ffffff",
+            image=self._icon("play", 15, IC_WHITE), compound="left", command=self._do_start,
+        )
+        self._start_btn.grid(row=0, column=0, padx=3)
+
+        self._stop_btn = ctk.CTkButton(
+            ctl, text="  Stop", width=96, height=40, corner_radius=9, font=self.f_h,
+            fg_color=PALETTE["stop"], hover_color=PALETTE["stop_hover"], text_color="#ffffff",
+            image=self._icon("stop", 15, IC_WHITE), compound="left", command=self.relay.stop,
+        )
+        self._stop_btn.grid(row=0, column=1, padx=3)
+
+        ctk.CTkButton(
+            ctl, text="  Silence", width=98, height=40, corner_radius=9, font=self.f_bb,
+            fg_color=PALETTE["neutral"], hover_color=PALETTE["neutral_hover"], text_color=PALETTE["text"],
+            image=self._icon("mute", 15, IC_MUTED), compound="left", command=self.relay.flush_audio,
+        ).grid(row=0, column=2, padx=3)
+
+        ctk.CTkButton(
+            ctl, text="  Test Voice", width=112, height=40, corner_radius=9, font=self.f_bb,
+            fg_color=PALETTE["primary_soft"], hover_color=PALETTE["neutral_hover"], text_color=PALETTE["cyan"],
+            image=self._icon("mic", 15, IC_CYAN), compound="left", command=self._do_test,
+        ).grid(row=0, column=3, padx=(3, 0))
+
+        kpi_row = ctk.CTkFrame(page, fg_color="transparent")
+        kpi_row.grid(row=2, column=0, sticky="ew", padx=24, pady=4)
+        for col in range(4):
+            kpi_row.grid_columnconfigure(col, weight=1, uniform="kpi")
+
+        self._kpi_broadcast = self._make_kpi(kpi_row, 0, "BROADCASTS", "0", "Dispatched audio", PALETTE["cyan"])
+        self._kpi_priority = self._make_kpi(kpi_row, 1, "CODE 3 PRIORITY", "0", "Emergencies", PALETTE["priority"])
+        self._kpi_filtered = self._make_kpi(kpi_row, 2, "BRAIN FILTERED", "0", "Noise / out-of-area", PALETTE["ok"])
+        self._kpi_units = self._make_kpi(kpi_row, 3, "ACTIVE PATROL", "All", "No units tracked yet", PALETTE["accent"])
+
+        io_card = self._card(page)
+        io_card.grid(row=3, column=0, sticky="ew", padx=24, pady=6)
+        io_card.grid_columnconfigure(0, weight=1)
+
+        src = ctk.CTkFrame(io_card, fg_color="transparent")
+        src.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
+        src.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            src, text="  Source", font=self.f_bb, text_color=PALETTE["text"],
+            image=self._icon("radio", 15, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w")
+        self._target_lbl = ctk.CTkLabel(src, text="", font=self.f_mono, text_color=PALETTE["muted"], anchor="w")
+        self._target_lbl.grid(row=0, column=1, sticky="ew", padx=12)
+
+        sb = ctk.CTkFrame(src, fg_color="transparent")
+        sb.grid(row=0, column=2, sticky="e")
+        for lbl, cmd, prim in (("Detect", self._do_detect, True), ("Browse...", self._do_browse, False), ("Clear Log", self._do_clear_chat, False)):
+            ctk.CTkButton(
+                sb, text=lbl, width=76 if lbl == "Detect" else 84, height=28, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["primary"] if prim else PALETTE["neutral"],
+                hover_color=PALETTE["primary_hover"] if prim else PALETTE["neutral_hover"],
+                text_color="#ffffff" if prim else PALETTE["text"], command=cmd,
+            ).pack(side="left", padx=3)
+
+        ctk.CTkFrame(io_card, height=1, fg_color=PALETTE["border"]).grid(row=1, column=0, sticky="ew", padx=16, pady=4)
+
+        sim = ctk.CTkFrame(io_card, fg_color="transparent")
+        sim.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 12))
+        sim.grid_columnconfigure(2, weight=1)
+        ctk.CTkLabel(
+            sim, text="  Simulate", font=self.f_bb, text_color=PALETTE["text_soft"],
+            image=self._icon("bolt", 14, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, padx=(0, 10))
+        sample_names = [n for n, _ in SIMULATOR_SAMPLES]
+        self._sim_choice = tk.StringVar(value=sample_names[0])
+        ctk.CTkOptionMenu(
+            sim, values=sample_names, variable=self._sim_choice, width=250, height=32, font=self.f_s,
+            fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+            button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+            command=self._on_sim_preset_pick,
+        ).grid(row=0, column=1, padx=(0, 8))
+        self._sim_entry = ctk.CTkEntry(
+            sim, height=32, corner_radius=8, font=self.f_mono,
+            fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+        )
+        self._sim_entry.insert(0, SIMULATOR_SAMPLES[0][1].replace("\n", " "))
+        self._sim_entry.grid(row=0, column=2, sticky="ew", padx=(0, 8))
+        ctk.CTkButton(
+            sim, text="  Run & Speak", width=118, height=32, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+            image=self._icon("play", 13, IC_WHITE), compound="left", command=self._do_simulate,
+        ).grid(row=0, column=3)
+
+        fhead = ctk.CTkFrame(page, fg_color="transparent")
+        fhead.grid(row=4, column=0, sticky="ew", padx=24, pady=(8, 4))
+        fhead.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(fhead, text="Live Dispatch Feed", font=self.f_h, text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            fhead, text="Clear Feed", width=86, height=26, corner_radius=7, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], command=self._clear_recent,
+        ).grid(row=0, column=1, sticky="e")
+
+        self._recent_frame = ctk.CTkScrollableFrame(
+            page, height=240, fg_color=PALETTE["card"], corner_radius=12,
+            border_width=1, border_color=PALETTE["border"],
+        )
+        self._recent_frame.grid(row=5, column=0, sticky="ew", padx=24, pady=4)
         self._recent_frame.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(self._recent_frame, text="No calls yet.", font=self.f_b,
-                     text_color=PALETTE["muted"]).grid(row=0, column=0, sticky="w", padx=14, pady=14)
 
-        loghead = ctk.CTkFrame(page, fg_color="transparent")
-        loghead.grid(row=6, column=0, sticky="ew", padx=30, pady=(12, 2))
-        loghead.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(loghead, text="Activity log", font=self.f_h,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(loghead, text="Clear", width=70, height=28, corner_radius=8, font=self.f_s,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=self._log_lines.clear).grid(row=0, column=1, sticky="e")
-        self._log_box = ctk.CTkTextbox(page, height=150, font=self.f_mono, corner_radius=14,
-                                       fg_color="#0f172a", text_color="#8ef0a6", border_width=0,
-                                       wrap="word")
-        self._log_box.grid(row=7, column=0, sticky="ew", padx=26, pady=(4, 20))
+        drawer = self._card(page)
+        drawer.grid(row=6, column=0, sticky="ew", padx=24, pady=(8, 20))
+        drawer.grid_columnconfigure(0, weight=1)
+
+        dh = ctk.CTkFrame(drawer, fg_color="transparent")
+        dh.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 6))
+        dh.grid_columnconfigure(3, weight=1)
+        self._drawer_tabs = {}
+        for i, (tk_id, tlbl) in enumerate([("log", "Activity Log"), ("chat", "Live Chat Stream"), ("credits", "API Credits")]):
+            b = ctk.CTkButton(
+                dh, text=tlbl, width=122, height=28, corner_radius=7, font=self.f_sb,
+                command=lambda k=tk_id: self._select_drawer_tab(k),
+            )
+            b.grid(row=0, column=i, padx=(0, 6))
+            self._drawer_tabs[tk_id] = b
+
+        self._drawer_action = ctk.CTkButton(
+            dh, text="Clear", width=78, height=26, corner_radius=7, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], command=self._drawer_action_click,
+        )
+        self._drawer_action.grid(row=0, column=4, sticky="e")
+
+        self._drawer_body = ctk.CTkFrame(drawer, fg_color="transparent")
+        self._drawer_body.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 12))
+        self._drawer_body.grid_columnconfigure(0, weight=1)
+
+        self._log_box = ctk.CTkTextbox(
+            self._drawer_body, height=136, font=self.f_mono, corner_radius=8,
+            fg_color=PALETTE["mono_bg"], text_color=PALETTE["mono_fg"], border_width=0, wrap="word",
+        )
         self._make_readonly(self._log_box)
+
+        self._preview_box = ctk.CTkTextbox(
+            self._drawer_body, height=136, font=self.f_mono, corner_radius=8,
+            fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
+            border_width=1, border_color=PALETTE["border"], wrap="none",
+        )
+        self._make_readonly(self._preview_box)
+
+        self._credits_panel = self._build_credits_panel(self._drawer_body)
+        self._select_drawer_tab("log")
         return page
+
+    def _quick_div_label(self) -> str:
+        cur = str(_get(self.relay.cfg, ["divisions", "active_division"], "auto")).lower()
+        return {
+            "auto": "Auto (Callsign)",
+            "all": "All Divisions",
+            "west_valley": "West Valley",
+            "south_central": "South Central",
+            "vinewood": "Vinewood",
+        }.get(cur, "Auto (Callsign)")
+
+    def _quick_filter_label(self) -> str:
+        cur = str(_get(self.relay.cfg, ["divisions", "patrol_filter"], "all")).lower()
+        return {
+            "all": "Hear All",
+            "assigned_plus_priority": "Div + Code 3",
+            "assigned_only": "Div Only",
+        }.get(cur, "Hear All")
+
+    def _on_quick_division_change(self, label: str):
+        val = {
+            "Auto (Callsign)": "auto",
+            "All Divisions": "all",
+            "West Valley": "west_valley",
+            "South Central": "south_central",
+            "Vinewood": "vinewood",
+        }.get(label, "auto")
+        _set(self.relay.cfg, ["divisions", "active_division"], val)
+        _set(self._staged_cfg, ["divisions", "active_division"], val)
+        self._apply_live_division_change()
+
+    def _on_quick_filter_change(self, label: str):
+        val = {
+            "Hear All": "all",
+            "Div + Code 3": "assigned_plus_priority",
+            "Div Only": "assigned_only",
+        }.get(label, "all")
+        _set(self.relay.cfg, ["divisions", "patrol_filter"], val)
+        _set(self._staged_cfg, ["divisions", "patrol_filter"], val)
+        self._apply_live_division_change()
+
+    def _apply_live_division_change(self):
+        try:
+            self.save_config(self.relay.cfg, self.relay.config_path)
+            self.relay.apply_config()
+        except Exception:
+            pass
+
+    def _make_kpi(self, parent, col: int, title: str, value: str, sub: str, accent):
+        card = self._card(parent, radius=10)
+        card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 5, 0 if col == 3 else 5))
+        card.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(card, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 2))
+        ctk.CTkFrame(top, width=7, height=7, corner_radius=4, fg_color=accent).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(top, text=title, font=self.f_sb, text_color=PALETTE["muted"]).pack(side="left")
+        val_lbl = ctk.CTkLabel(card, text=value, font=self.f_kpi, text_color=PALETTE["text"], anchor="w")
+        val_lbl.grid(row=1, column=0, sticky="w", padx=14)
+        sub_lbl = ctk.CTkLabel(card, text=sub, font=self.f_s, text_color=PALETTE["muted"], anchor="w")
+        sub_lbl.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 10))
+        return val_lbl, sub_lbl
+
+
+    def _build_tutorial(self):
+        page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
+        page.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(page, text="Tutorial & Operator Guide", font=self.f_hero, text_color=PALETTE["text"]).grid(
+            row=0, column=0, sticky="w", padx=24, pady=(18, 2)
+        )
+        ctk.CTkLabel(
+            page, text="Live setup readiness, LSPD Station 2 patrol guide, and interactive radio command examples.",
+            font=self.f_b, text_color=PALETTE["muted"],
+        ).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 10))
+
+        ready = self._card(page)
+        ready.grid(row=2, column=0, sticky="ew", padx=24, pady=6)
+        ready.grid_columnconfigure(0, weight=1)
+        rh = ctk.CTkFrame(ready, fg_color="transparent")
+        rh.grid(row=0, column=0, sticky="ew", padx=18, pady=(14, 8))
+        rh.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            rh, text="  System Readiness Check", font=self.f_h, text_color=PALETTE["text"],
+            image=self._icon("check", 16, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            rh, text="Refresh", width=76, height=26, corner_radius=7, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], command=self._refresh_readiness_checklist,
+        ).grid(row=0, column=1, sticky="e")
+
+        self._readiness_body = ctk.CTkFrame(ready, fg_color="transparent")
+        self._readiness_body.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+        self._readiness_body.grid_columnconfigure((0, 1), weight=1)
+
+        tab_bar = ctk.CTkFrame(page, fg_color="transparent")
+        tab_bar.grid(row=3, column=0, sticky="ew", padx=24, pady=(8, 6))
+        self._tut_tab_btns = {}
+        for i, (tk_id, tk_lbl) in enumerate([
+            ("quickstart", "Quick Start"),
+            ("commands", "Radio Commands (Try Live)"),
+            ("divisions", "Stations & Divisions"),
+            ("voice_ai", "Voice, AI & VS Code"),
+        ]):
+            b = ctk.CTkButton(
+                tab_bar, text=tk_lbl, height=34, corner_radius=8, font=self.f_bb,
+                command=lambda k=tk_id: self._select_tutorial_tab(k),
+            )
+            b.grid(row=0, column=i, padx=(0, 8))
+            self._tut_tab_btns[tk_id] = b
+
+        self._tut_content = ctk.CTkFrame(page, fg_color=PALETTE["page"])
+        self._tut_content.grid(row=4, column=0, sticky="ew", padx=24, pady=(4, 22))
+        self._tut_content.grid_columnconfigure(0, weight=1)
+        self._tut_tab_frames = {}
+        self._select_tutorial_tab("quickstart")
+        return page
+
+    def _refresh_readiness_checklist(self):
+        if not hasattr(self, "_readiness_body"):
+            return
+        for child in self._readiness_body.winfo_children():
+            child.destroy()
+
+        cfg = self.relay.cfg
+        has_cap = str(_get(cfg, ["input_source", "capture"], "auto")).lower() != "off"
+        has_file = bool(self.relay.chat_log_path() and os.path.isfile(self.relay.chat_log_path()))
+        callsigns = _get(cfg, ["location", "callsigns"], []) or []
+        tts_prov = str(_get(cfg, ["tts", "provider"], "edge"))
+        div_lbl = divisions.manager().active_label() if divisions is not None else "All Divisions"
+        rx_on = bool(_get(cfg, ["radiofx", "enabled"], True))
+        brain_on = bool(_get(cfg, ["brain", "enabled"], True))
+        hk_start = str(_get(cfg, ["hotkeys", "start"], "") or "")
+
+        checks = [
+            (has_cap or has_file, "Chat Input Source", "FiveM Direct Live Capture ON" if has_cap else "Log file ready", "input"),
+            (bool(callsigns), "Unit Call Signs", ", ".join(callsigns[:3]) if callsigns else "Empty (answers all units)", "units"),
+            (True, "Station & Patrol Division", div_lbl, "divisions"),
+            (True, f"Voice ({tts_prov}) & Radio DSP", "Radio DSP filter active" if rx_on else "Direct clean audio", "radio_audio"),
+            (brain_on, "Smart Dispatcher Brain", "Active (filters OOC/dupes + patrol area)" if brain_on else "Disabled", "ai_brain"),
+            (bool(hk_start), "Global Hotkeys", f"Start: {hk_start.upper()}" if hk_start else "Optional — not bound", "app"),
+        ]
+        for idx, (ok, title, detail, cat_id) in enumerate(checks):
+            r, c = divmod(idx, 2)
+            pill = self._card(self._readiness_body, alt=True, radius=9)
+            pill.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else 6, 0 if c == 1 else 6), pady=4)
+            pill.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(
+                pill, text="\u2713" if ok else "!", font=self.f_bb, text_color="#ffffff",
+                fg_color=PALETTE["ok"] if ok else PALETTE["warn"], width=22, height=22, corner_radius=11,
+            ).grid(row=0, column=0, rowspan=2, padx=(10, 10), pady=9)
+            ctk.CTkLabel(pill, text=title, font=self.f_bb, text_color=PALETTE["text"], anchor="w").grid(row=0, column=1, sticky="sw", pady=(7, 0))
+            ctk.CTkLabel(pill, text=detail, font=self.f_s, text_color=PALETTE["muted"], anchor="w").grid(row=1, column=1, sticky="nw", pady=(0, 7))
+            ctk.CTkButton(
+                pill, text="Configure", width=74, height=26, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                hover_color=PALETTE["neutral_hover"], command=lambda cid=cat_id: self._jump_to_settings(cid),
+            ).grid(row=0, column=2, rowspan=2, padx=(6, 10))
+
+    def _select_tutorial_tab(self, key: str):
+        self._active_tutorial_tab = key
+        for k, btn in self._tut_tab_btns.items():
+            active = k == key
+            btn.configure(
+                fg_color=PALETTE["primary"] if active else PALETTE["card"],
+                text_color="#ffffff" if active else PALETTE["text_soft"],
+                hover_color=PALETTE["primary_hover"] if active else PALETTE["card_alt"],
+                border_width=0 if active else 1,
+                border_color=PALETTE["border"],
+            )
+        frame = self._tut_tab_frames.get(key)
+        if frame is None:
+            frame = ctk.CTkFrame(self._tut_content, fg_color=PALETTE["page"])
+            frame.grid_columnconfigure(0, weight=1)
+            if key == "quickstart":
+                self._render_tut_quickstart(frame)
+            elif key == "commands":
+                self._render_tut_commands(frame)
+            elif key == "divisions":
+                self._render_tut_divisions(frame)
+            else:
+                self._render_tut_voice_ai(frame)
+            self._tut_tab_frames[key] = frame
+        frame.grid(row=0, column=0, sticky="ew")
+        frame.lift()
+        for k, fr in self._tut_tab_frames.items():
+            if k != key:
+                fr.grid_remove()
+
+    def _add_tut_card(self, parent, row: int, icon: str, title: str, body: str, btn_text=None, btn_cmd=None):
+        card = self._card(parent)
+        card.grid(row=row, column=0, sticky="ew", pady=5)
+        card.grid_columnconfigure(0, weight=1)
+        h = ctk.CTkFrame(card, fg_color="transparent")
+        h.grid(row=0, column=0, sticky="ew", padx=18, pady=(13, 4))
+        h.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            h, text=f"  {title}", font=self.f_h, text_color=PALETTE["text"],
+            image=self._icon(icon, 16, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w")
+        if btn_text and btn_cmd:
+            ctk.CTkButton(
+                h, text=btn_text, width=124, height=26, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"],
+                hover_color=PALETTE["neutral_hover"], command=btn_cmd,
+            ).grid(row=0, column=1, sticky="e")
+        ctk.CTkLabel(
+            card, text=body, font=self.f_b, text_color=PALETTE["text_soft"],
+            anchor="w", justify="left", wraplength=780,
+        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 14))
+
+    def _render_tut_quickstart(self, parent):
+        items = [
+            ("radio", "1. Direct FiveM Live Capture (No Extra Tools Required)",
+             "Start FiveM and press Start Relay on the Dashboard or Command Center. The app attaches read-only "
+             "to FiveM's local debug endpoint (127.0.0.1:13172) and reads GTA World chat automatically. "
+             "If you also run the GTAW Chat Log Assistant, press Detect to read its file instead.",
+             "Input Settings", lambda: self._jump_to_settings("input")),
+            ("shield", "2. Set Your LSPD Call Sign & Patrol Division",
+             "Enter your unit call signs (e.g. 2L41, 2A31, 2SL42, 2Q21) in Settings > Unit Traffic & Call Signs. "
+             "Station 2 beat series automatically map your patrol division (South Central, West Valley, or Vinewood).",
+             "Set Call Signs", lambda: self._jump_to_settings("units")),
+            ("mic", "3. Pick Your Voice Engine & Radio Audio",
+             "Choose your TTS engine in Settings > Voice & TTS (Edge is free; ElevenLabs defaults to eleven_v4), "
+             "then tune filter strength, compression, and PTT clicks in Settings > Radio Audio.",
+             "Radio Audio", lambda: self._jump_to_settings("radio_audio")),
+        ]
+        for idx, args in enumerate(items):
+            self._add_tut_card(parent, idx, *args)
+
+    def _render_tut_commands(self, parent):
+        examples = [
+            ("Security Firm Vehicle Alarm",
+             "Maps GTA V spawn codes (sentinel5 -> Sentinel GTS) and reads Closest Street cleanly with West Valley RD 24xx.",
+             "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. Model: sentinel5 Closest Street: Del Perro Freeway"),
+            ("Code 6 + Backup Request — Vinewood (Code 3)",
+             "Marks 2A51 Code 6 and escalates immediately to an all-units Code 3 backup broadcast.",
+             "** [S: 1 | CH: BASE] Connor Myer says: 2A51, show me code six on Hawick Avenue, active fight in progress, roll backup!"),
+            ("Code 6 Traffic Stop — West Valley (Detailed)",
+             "Reads back vehicle model and phonetic license plate on traffic stops.",
+             "** [S: 1 | CH: BASE] M. Parker says: 2L41, code six on Boulevard Del Perro with a black Sultan, index GJS 895."),
+            ("OPG Tow / Flatbed Request — South Central",
+             "Dispatches Official Police Garage equipment to your location.",
+             "** [S: 1 | CH: BASE] Connor Myer says: 2SL31, roll me an OPG flatbed to Carson Avenue."),
+            ("Start of Watch / Clear",
+             "'Clear from MRS' gets a start-of-watch reply; 'show me clear' marks you available.",
+             "** [S: 1 | CH: BASE] M. Costa says: 2L45, show me clear from MRS."),
+        ]
+        for idx, (title, desc, sample) in enumerate(examples):
+            card = self._card(parent)
+            card.grid(row=idx, column=0, sticky="ew", pady=5)
+            card.grid_columnconfigure(0, weight=1)
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 2))
+            top.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(top, text=title, font=self.f_h, text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
+            ctk.CTkButton(
+                top, text="  Try Live", width=94, height=26, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+                image=self._icon("play", 11, IC_WHITE), compound="left",
+                command=lambda s=sample: threading.Thread(target=lambda: self.relay.simulate_line(s, speak=True), daemon=True).start(),
+            ).grid(row=0, column=1, sticky="e")
+            ctk.CTkLabel(card, text=desc, font=self.f_s, text_color=PALETTE["muted"], anchor="w").grid(row=1, column=0, sticky="w", padx=18, pady=(0, 6))
+            ctk.CTkLabel(
+                card, text=sample, font=self.f_mono, text_color=PALETTE["cyan"],
+                fg_color=PALETTE["card_alt"], corner_radius=7, anchor="w", justify="left", padx=12, pady=7, wraplength=760,
+            ).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 12))
+
+    def _render_tut_divisions(self, parent):
+        self._add_tut_card(
+            parent, 0, "pin", "Configurable LSPD Station 2, Division & RD Routing",
+            "Every station ID, beat range, explicit callsign, RD prefix, and patrol district list is loaded from config.yaml "
+            "under `divisions:` (and editable in Settings > Stations & Divisions). Nothing is hardcoded.\n\n"
+            "  • Division Supervisors — Station 2 Beats 60, 70, 80 (2A/L60, 2A/L70, 2A/L80) — Oversee All Areas\n"
+            "  • South Central — Station 2 Beats 30-39 (2A/L30-37, 2S/SL31-32) — RD 23xx\n"
+            "  • West Valley   — Station 2 Beats 40-49 + 2Q21, 2Q23 (2A/L40-47, 2S/SL41-42) — RD 24xx\n"
+            "  • Vinewood      — Station 2 Beats 50-59 (2A/L50-57, 2S/SL51-52) — RD 25xx\n\n"
+            "Use the Patrol selector on the Command Center to switch between 'Hear All', 'Div + Code 3' "
+            "(routine calls in your division + Code 3 emergencies citywide), or 'Div Only'.",
+            "Edit Divisions", lambda: self._jump_to_settings("divisions"),
+        )
+
+    def _render_tut_voice_ai(self, parent):
+        self._add_tut_card(
+            parent, 0, "terminal", "VS Code Terminal Commands",
+            "Open this folder in VS Code and press Ctrl+`:\n"
+            "  • Launch GUI:          py main.py\n"
+            "  • Offline flag tester: py tools\\test_flag.py --all \"<chat line>\"\n"
+            "  • Build Windows EXE:   .\\build.bat",
+        )
+        self._add_tut_card(
+            parent, 1, "chip", "Voice, Radio DSP & AI Providers",
+            "• Edge TTS (Default): Free neural voices, zero API key.\n"
+            "• ElevenLabs: Defaults to eleven_v4 with live Fetch Models support; keep Stability at 0.85 for flat RTO tone.\n"
+            "• Dispatch AI: Leave API key blank for the free built-in LSPD generator, or connect Groq "
+            "(https://api.groq.com/openai/v1 | llama-3.3-70b-versatile) or OpenAI (gpt-4o-mini / gpt-4o).",
+            "AI & Brain Settings", lambda: self._jump_to_settings("ai_brain"),
+        )
+
 
     def _build_settings(self):
-        page = ctk.CTkFrame(self._container, fg_color="transparent")
-        page.grid_rowconfigure(3, weight=1)
+        page = ctk.CTkFrame(self._container, fg_color=PALETTE["page"])
+        page.grid_rowconfigure(2, weight=1)
         page.grid_columnconfigure(0, weight=1)
 
         head = ctk.CTkFrame(page, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=26, pady=(22, 6))
+        head.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 8))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(head, text="Settings", font=self.f_title,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
-        self._save_hint = ctk.CTkLabel(head, text="", font=self.f_b, text_color=PALETTE["start"])
-        self._save_hint.grid(row=0, column=1, padx=10)
-        ctk.CTkButton(head, text="  Reload", width=100, height=38, corner_radius=10, font=self.f_bb,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"], image=self._icon("reload", 16, IC_DARK),
-                      compound="left", command=self._reload_settings).grid(row=0, column=2, padx=(0, 6))
-        ctk.CTkButton(head, text="  Save", width=120, height=38, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"],
-                      image=self._icon("save", 16, IC_WHITE), compound="left",
-                      command=self._save_settings).grid(row=0, column=3)
 
-        self._build_preset_bar(page)
-        self._build_search_bar(page)
+        lh = ctk.CTkFrame(head, fg_color="transparent")
+        lh.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(lh, text="Settings", font=self.f_hero, text_color=PALETTE["text"]).pack(side="left")
+        self._save_hint = ctk.CTkLabel(lh, text="", font=self.f_bb, text_color=PALETTE["start"])
+        self._save_hint.pack(side="left", padx=(14, 0))
 
-        body = ctk.CTkScrollableFrame(page, fg_color="transparent")
-        body.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 16))
-        body.grid_columnconfigure(0, weight=1)
-        self._settings_body = body
-        self._render_settings()
+        ctk.CTkButton(
+            head, text="  Reload", width=94, height=34, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], image=self._icon("reload", 14, IC_MUTED),
+            compound="left", command=self._reload_settings,
+        ).grid(row=0, column=1, padx=(0, 6))
+        ctk.CTkButton(
+            head, text="  Save & Apply", width=134, height=34, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+            image=self._icon("save", 14, IC_WHITE), compound="left", command=self._save_settings,
+        ).grid(row=0, column=2)
+
+        bar = self._card(page, radius=10)
+        bar.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 8))
+        bar.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(bar, text="", image=self._icon("search", 15, IC_CYAN)).grid(row=0, column=0, padx=(14, 6), pady=9)
+        self._search_var = tk.StringVar(value="")
+        ctk.CTkEntry(
+            bar, textvariable=self._search_var, height=30, corner_radius=7, font=self.f_b,
+            fg_color=PALETTE["card_alt"], border_color=PALETTE["border"],
+            text_color=PALETTE["text"], placeholder_text="Search any setting...",
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=9)
+        self._search_var.trace_add("write", lambda *a: self._search_changed())
+
+        ctk.CTkLabel(bar, text="Preset:", font=self.f_sb, text_color=PALETTE["muted"]).grid(row=0, column=2, padx=(4, 6))
+        self._preset_var = tk.StringVar(value="")
+        self._preset_menu = ctk.CTkOptionMenu(
+            bar, values=self._list_presets() or ["(none)"], variable=self._preset_var,
+            width=148, height=30, font=self.f_s, fg_color=PALETTE["card_alt"],
+            button_color=PALETTE["primary"], button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+        )
+        self._preset_menu.grid(row=0, column=3, padx=(0, 4), pady=9)
+        self._refresh_preset_menu()
+        ctk.CTkButton(bar, text="Load", width=58, height=30, corner_radius=7, font=self.f_sb,
+                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
+                      command=self._load_preset).grid(row=0, column=4, padx=2)
+        ctk.CTkButton(bar, text="Save As", width=70, height=30, corner_radius=7, font=self.f_sb,
+                      fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"], hover_color=PALETTE["neutral_hover"],
+                      command=self._save_preset_as).grid(row=0, column=5, padx=2)
+        ctk.CTkButton(bar, text="Del", width=48, height=30, corner_radius=7, font=self.f_sb,
+                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
+                      command=self._delete_preset).grid(row=0, column=6, padx=(2, 12))
+
+        split = ctk.CTkFrame(page, fg_color="transparent")
+        split.grid(row=2, column=0, sticky="nsew", padx=24, pady=(0, 16))
+        split.grid_rowconfigure(0, weight=1)
+        split.grid_columnconfigure(1, weight=1)
+
+        cat_rail = self._card(split, radius=11)
+        cat_rail.grid(row=0, column=0, sticky="ns", padx=(0, 12))
+        cat_rail.grid_columnconfigure(0, weight=1)
+
+        self._cat_btns = {}
+        for idx, (cid, title, ic, _desc, _fields) in enumerate(SETTINGS_CATEGORIES):
+            b = ctk.CTkButton(
+                cat_rail, text=f"  {title}", width=198, height=38, anchor="w", corner_radius=8,
+                font=self.f_bb, fg_color="transparent", text_color=PALETTE["text_soft"],
+                hover_color=PALETTE["card_alt"], image=self._icon(ic, 15, IC_MUTED), compound="left",
+                command=lambda k=cid: self._select_settings_category(k),
+            )
+            b.grid(row=idx, column=0, padx=8, pady=(8 if idx == 0 else 2, 8 if idx == len(SETTINGS_CATEGORIES) - 1 else 2), sticky="ew")
+            self._cat_btns[cid] = (b, ic)
+
+        self._settings_stack = ctk.CTkFrame(
+            split, fg_color=PALETTE["card"], corner_radius=12,
+            border_width=1, border_color=PALETTE["border"],
+        )
+        self._settings_stack.grid(row=0, column=1, sticky="nsew")
+
+        self._input_status_lbl = None
+        self._mdc_status_lbl = None
+        self._select_settings_category("input", commit_current=False)
         return page
 
-    def _render_settings(self):
-        for child in self._settings_body.winfo_children():
-            child.destroy()
-        self._getters = []
+    def _prewarm_settings(self, idx: int = 0):
+        if self._closing or idx >= len(SETTINGS_CATEGORIES):
+            return
+        cid = SETTINGS_CATEGORIES[idx][0]
+        if cid not in self._cat_frames:
+            fr = self._ensure_settings_cat_frame(cid)
+            if fr is not self._shown_settings_frame:
+                getattr(fr, "_parent_frame", fr).lower()
+                if self._shown_settings_frame is not None:
+                    self._shown_settings_frame.lift()
+        self.after(30, lambda: self._prewarm_settings(idx + 1))
+
+    def _display_settings_frame(self, frame):
+        old_frame = self._shown_settings_frame
+        if frame is old_frame:
+            frame.lift()
+            return
+        frame.lift()
+        if old_frame is not None and old_frame is self._search_frame:
+            try:
+                getattr(old_frame, "_parent_frame", old_frame).lower()
+            except Exception:
+                pass
+        self._shown_settings_frame = frame
+
+    def _rebuild_settings_cache(self):
+        old_frames = list(self._cat_frames.values())
+        old_search = self._search_frame
+        self._cat_frames = {}
+        self._cat_getters = {}
+        self._search_frame = None
+        self._search_getters = []
+        self._radio_vars = {}
+        self._radio_sliders = {}
         self._input_status_lbl = None
-        if not hasattr(self, "_sec_open"):
-            self._sec_open = {}
+        self._mdc_status_lbl = None
+        self._el_api_entry = None
+        self._el_model_menu = None
+        self._el_model_var = None
+        self._el_fetch_lbl = None
+        self._select_settings_category(self._active_settings_cat, commit_current=False)
+        for fr in old_frames:
+            if fr is not self._shown_settings_frame:
+                try:
+                    fr.destroy()
+                except Exception:
+                    pass
+        if old_search is not None and old_search is not self._shown_settings_frame:
+            try:
+                old_search.destroy()
+            except Exception:
+                pass
+        self.after(60, self._prewarm_settings)
+
+    def _ensure_settings_cat_frame(self, cid: str):
+        if cid in self._cat_frames:
+            return self._cat_frames[cid]
+        body = ctk.CTkScrollableFrame(self._settings_stack, fg_color=PALETTE["card"], corner_radius=10)
+        body.grid_columnconfigure(0, weight=1)
+        body.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+        getters: list = []
+        for cat_id, title, ic, desc, fields in SETTINGS_CATEGORIES:
+            if cat_id != cid:
+                continue
+            head_row = ctk.CTkFrame(body, fg_color="transparent")
+            head_row.grid(row=0, column=0, sticky="w", padx=20, pady=(16, 4))
+            ctk.CTkLabel(
+                head_row, text=f"  {title}", font=self.f_title, text_color=PALETTE["text"],
+                image=self._icon(ic, 18, IC_CYAN), compound="left",
+            ).pack(side="left")
+            if cat_id == "mdc":
+                ctk.CTkLabel(
+                    head_row, text=" BETA ", font=self.f_sb,
+                    fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"],
+                    corner_radius=5, height=20,
+                ).pack(side="left", padx=(10, 4))
+                ctk.CTkLabel(
+                    head_row, text=" RISK ", font=self.f_sb,
+                    fg_color=PALETTE["stop_soft"], text_color=PALETTE["priority"],
+                    corner_radius=5, height=20,
+                ).pack(side="left", padx=(0, 4))
+            if desc:
+                ctk.CTkLabel(
+                    body, text=desc, font=self.f_s, text_color=PALETTE["muted"],
+                    anchor="w", justify="left", wraplength=640,
+                ).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 10))
+            ctk.CTkFrame(body, height=1, fg_color=PALETTE["border"]).grid(
+                row=2, column=0, sticky="ew", padx=20, pady=(0, 10)
+            )
+            grid = ctk.CTkFrame(body, fg_color="transparent")
+            grid.grid(row=3, column=0, sticky="ew", padx=6, pady=(0, 16))
+            grid.grid_columnconfigure(1, weight=1)
+            rr = 0
+            for f in fields:
+                rr = self._add_field(grid, rr, f, getters_target=getters)
+            break
+        self._cat_frames[cid] = body
+        self._cat_getters[cid] = getters
+        return body
+
+    def _commit_visible_to_staged(self):
+        groups = list(self._cat_getters.values())
+        if self._search_getters:
+            groups.append(self._search_getters)
+        for grp in groups:
+            for path, getter in grp:
+                try:
+                    old = _get(self._staged_cfg, path)
+                    new = getter()
+                    if new != old:
+                        _set(self._staged_cfg, path, new)
+                        self._settings_dirty = True
+                except Exception:
+                    pass
+        if self._settings_dirty:
+            try:
+                self._save_hint.configure(text="Unsaved changes", text_color=PALETTE["warn"])
+            except Exception:
+                pass
+
+    def _select_settings_category(self, cid: str, commit_current: bool = True):
+        if commit_current:
+            self._commit_visible_to_staged()
+        self._active_settings_cat = cid
+        for k, (btn, ic) in self._cat_btns.items():
+            active = k == cid
+            btn.configure(
+                fg_color=PALETTE["primary"] if active else "transparent",
+                text_color="#ffffff" if active else PALETTE["text_soft"],
+                hover_color=PALETTE["primary_hover"] if active else PALETTE["card_alt"],
+                image=self._icon(ic, 15, IC_WHITE if active else IC_MUTED),
+            )
+        self._render_settings(commit_current=False)
+
+    def _render_settings(self, commit_current: bool = False):
+        if commit_current:
+            self._commit_visible_to_staged()
+
         try:
             query = (self._search_var.get() or "").strip().lower()
         except Exception:
             query = ""
-        shown = 0
-        for entry in SETTINGS_SCHEMA:
-            title, icon, fields = entry[0], entry[1], entry[2]
-            desc = entry[3] if len(entry) > 3 else None
-            if query and not self._section_matches(title, fields, query):
-                continue
-            # Fields are built only while a section is open, so the page costs
-            # one header per section instead of every widget in the schema.
-            opened = True if query else bool(self._sec_open.get(title, shown == 0))
-            self._sec_open[title] = opened
-            sec = self._card(self._settings_body)
-            sec.grid(row=shown, column=0, sticky="ew", padx=12, pady=6)
-            sec.grid_columnconfigure(0, weight=1)
-            caret = "\u25be" if opened else "\u25b8"
-            ctk.CTkButton(
-                sec, text="  %s   %s" % (caret, title), anchor="w", height=46,
-                corner_radius=12, font=self.f_h, fg_color="transparent",
-                text_color=PALETTE["text"], hover_color=PALETTE["card_alt"],
-                image=self._icon(icon, 18, IC_PRIMARY), compound="left",
-                command=lambda t=title: self._toggle_section(t),
-            ).grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 0))
-            if opened:
-                body = ctk.CTkFrame(sec, fg_color="transparent")
-                body.grid(row=1, column=0, sticky="ew", pady=(2, 12))
-                body.grid_columnconfigure(1, weight=1)
-                row = 0
-                if desc:
-                    ctk.CTkLabel(body, text=desc, font=self.f_s,
-                                 text_color=PALETTE["muted"], anchor="w",
-                                 justify="left", wraplength=620).grid(
-                        row=row, column=0, columnspan=3, sticky="w",
-                        padx=18, pady=(0, 8))
-                    row += 1
-                for field in fields:
-                    row = self._add_field(body, row, field)
-            shown += 1
-        if query and shown == 0:
-            ctk.CTkLabel(self._settings_body, text="No settings match your search.",
-                         font=self.f_b, text_color=PALETTE["muted"]).grid(
-                row=0, column=0, sticky="w", padx=20, pady=20)
 
-    def _toggle_section(self, title):
-        if not hasattr(self, "_sec_open"):
-            self._sec_open = {}
-        self._sec_open[title] = not bool(self._sec_open.get(title, False))
-        self._render_settings()
+        if query:
+            old_search = self._search_frame
+            new_getters: list = []
+            sframe = ctk.CTkScrollableFrame(self._settings_stack, fg_color=PALETTE["card"], corner_radius=10)
+            sframe.grid_columnconfigure(0, weight=1)
+            sframe.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+            r_out = 0
+            for _cid, title, ic, _desc, fields in SETTINGS_CATEGORIES:
+                matches = [
+                    f for f in fields
+                    if query in title.lower()
+                    or query in str(f.get("label", "")).lower()
+                    or query in str(f.get("hint", "")).lower()
+                ]
+                if not matches:
+                    continue
+                ctk.CTkLabel(
+                    sframe, text=f"  {title}", font=self.f_h, text_color=PALETTE["cyan"],
+                    image=self._icon(ic, 15, IC_CYAN), compound="left",
+                ).grid(row=r_out, column=0, sticky="w", padx=18, pady=(14, 4))
+                r_out += 1
+                grid = ctk.CTkFrame(sframe, fg_color="transparent")
+                grid.grid(row=r_out, column=0, sticky="ew", padx=6, pady=(0, 8))
+                grid.grid_columnconfigure(1, weight=1)
+                rr = 0
+                for f in matches:
+                    rr = self._add_field(grid, rr, f, getters_target=new_getters)
+                r_out += 1
+            if r_out == 0:
+                ctk.CTkLabel(
+                    sframe, text=f"No settings match '{query}'.", font=self.f_b, text_color=PALETTE["muted"]
+                ).grid(row=0, column=0, sticky="w", padx=20, pady=24)
+            self._search_frame = sframe
+            self._search_getters = new_getters
+            self._display_settings_frame(sframe)
+            if old_search is not None and old_search is not sframe:
+                try:
+                    old_search.destroy()
+                except Exception:
+                    pass
+            return
 
-    def _set_all_sections(self, opened):
-        if not hasattr(self, "_sec_open"):
-            self._sec_open = {}
-        for entry in SETTINGS_SCHEMA:
-            self._sec_open[entry[0]] = bool(opened)
-        self._render_settings()
+        frame = self._ensure_settings_cat_frame(self._active_settings_cat)
+        self._display_settings_frame(frame)
+        if self._search_frame is not None:
+            try:
+                self._search_frame.destroy()
+            except Exception:
+                pass
+            self._search_frame = None
+            self._search_getters = []
 
     def _search_changed(self):
         job = getattr(self, "_search_job", None)
@@ -736,189 +2016,910 @@ class DispatchApp(ctk.CTk):
                 self.after_cancel(job)
             except Exception:
                 pass
-        self._search_job = self.after(220, self._render_settings)
+        self._search_job = self.after(180, lambda: self._render_settings(commit_current=True))
 
-    def _add_field(self, parent, row, field):
+    def _add_field(self, parent, row: int, field: dict, getters_target=None) -> int:
+        getters = self._search_getters if getters_target is None else getters_target
         kind = field["kind"]
         label = field["label"]
         hint = field.get("hint")
 
         if kind == "action_input":
-            ctk.CTkLabel(parent, text=label, font=self.f_b, text_color=PALETTE["text"],
-                         anchor="w").grid(row=row, column=0, sticky="w", padx=(18, 12), pady=6)
+            ctk.CTkLabel(parent, text=label, font=self.f_bb, text_color=PALETTE["text"], anchor="w").grid(
+                row=row, column=0, sticky="w", padx=(16, 12), pady=6
+            )
+            box = ctk.CTkFrame(parent, fg_color="transparent")
+            box.grid(row=row, column=1, columnspan=2, sticky="ew", padx=10, pady=6)
+            ctk.CTkButton(
+                box, text="  Detect file", width=122, height=32, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+                image=self._icon("target", 14, IC_WHITE), compound="left", command=self._do_detect,
+            ).pack(side="left", padx=(0, 6))
+            ctk.CTkButton(
+                box, text="Browse...", width=96, height=32, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                hover_color=PALETTE["neutral_hover"], command=self._do_browse,
+            ).pack(side="left")
+            row += 1
             self._input_status_lbl = ctk.CTkLabel(
-                parent, text=self._input_status_text(), font=self.f_s,
-                text_color=PALETTE["muted"], anchor="w", justify="left", wraplength=380)
-            self._input_status_lbl.grid(row=row, column=1, sticky="w", padx=12, pady=6)
-            btns = ctk.CTkFrame(parent, fg_color="transparent")
-            btns.grid(row=row, column=2, sticky="e", padx=(6, 18), pady=6)
-            ctk.CTkButton(btns, text="  Detect", width=110, height=36, corner_radius=10,
-                          font=self.f_bb, fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"],
-                          image=self._icon("target", 16, IC_WHITE), compound="left",
-                          command=self._do_detect).grid(row=0, column=0, padx=4)
-            ctk.CTkButton(btns, text="Browse...", width=100, height=36, corner_radius=10,
-                          font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                          hover_color=PALETTE["neutral_hover"],
-                          command=self._do_browse).grid(row=0, column=1, padx=4)
-            return row + 1
-
-        if kind == "action_mdc_toggle":
-            ctk.CTkLabel(parent, text=label, font=self.f_b, text_color=PALETTE["text"],
-                         anchor="w").grid(row=row, column=0, sticky="w", padx=(18, 12), pady=6)
-            on = bool(_get(self.relay.cfg, ["mdc_lookup", "enabled"], False))
-            self._mdc_enable_lbl = ctk.CTkLabel(
-                parent, text=("Enabled - use at your own risk" if on else "Disabled"),
-                font=self.f_s, text_color=(PALETTE["primary"] if on else PALETTE["muted"]),
-                anchor="w")
-            self._mdc_enable_lbl.grid(row=row, column=1, sticky="w", padx=12, pady=6)
-            ctk.CTkButton(parent, text=("Disable MDC" if on else "Enable MDC"), width=130,
-                          height=36, corner_radius=10, font=self.f_bb,
-                          fg_color=(PALETTE["neutral"] if on else PALETTE["primary"]),
-                          text_color=(PALETTE["text"] if on else "#ffffff"),
-                          hover_color=(PALETTE["neutral_hover"] if on else PALETTE["primary_hover"]),
-                          command=self._do_mdc_toggle).grid(row=row, column=2, sticky="e",
-                                                            padx=(6, 18), pady=6)
+                parent, text=self._input_status_text(), font=self.f_mono,
+                text_color=PALETTE["muted"], anchor="w", justify="left", wraplength=520,
+            )
+            self._input_status_lbl.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 8))
             return row + 1
 
         if kind == "action_mdc":
-            ctk.CTkLabel(parent, text=label, font=self.f_b, text_color=PALETTE["text"],
-                         anchor="w").grid(row=row, column=0, sticky="w", padx=(18, 12), pady=6)
+            ctk.CTkLabel(parent, text=label, font=self.f_bb, text_color=PALETTE["text"], anchor="w").grid(
+                row=row, column=0, sticky="w", padx=(16, 12), pady=6
+            )
+            box = ctk.CTkFrame(parent, fg_color="transparent")
+            box.grid(row=row, column=1, columnspan=2, sticky="w", padx=10, pady=6)
+            ctk.CTkButton(
+                box, text="Log in (browser)", width=142, height=32, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+                command=self._do_mdc_login,
+            ).pack(side="left", padx=(0, 6))
+            ctk.CTkButton(
+                box, text="Log out", width=92, height=32, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                hover_color=PALETTE["neutral_hover"], command=self._do_mdc_logout,
+            ).pack(side="left")
+            row += 1
             self._mdc_status_lbl = ctk.CTkLabel(
-                parent, text=self._mdc_status_text(), font=self.f_s, text_color=PALETTE["muted"],
-                anchor="w")
-            self._mdc_status_lbl.grid(row=row, column=1, sticky="w", padx=12, pady=6)
-            btns = ctk.CTkFrame(parent, fg_color="transparent")
-            btns.grid(row=row, column=2, sticky="e", padx=(6, 18), pady=6)
-            ctk.CTkButton(btns, text="  Log in", width=110, height=36, corner_radius=10,
-                          font=self.f_bb, fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"],
-                          image=self._icon("search", 16, IC_WHITE), compound="left",
-                          command=self._do_mdc_login).grid(row=0, column=0, padx=4)
-            ctk.CTkButton(btns, text="Log out", width=90, height=36, corner_radius=10, font=self.f_bb,
-                          fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                          hover_color=PALETTE["neutral_hover"],
-                          command=self._do_mdc_logout).grid(row=0, column=1, padx=4)
+                parent, text=self._mdc_status_text(), font=self.f_s, text_color=PALETTE["muted"], anchor="w"
+            )
+            self._mdc_status_lbl.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 8))
+            return row + 1
+
+        if kind == "action_mdc_toggle":
+            enabled = bool(_get(self._staged_cfg, ["mdc_lookup", "enabled"], False))
+            lbl_box = ctk.CTkFrame(parent, fg_color="transparent")
+            lbl_box.grid(row=row, column=0, sticky="w", padx=(16, 12), pady=6)
+            ctk.CTkLabel(lbl_box, text=label, font=self.f_bb, text_color=PALETTE["text"], anchor="w").pack(side="left")
+            ctk.CTkLabel(
+                lbl_box, text=" BETA ", font=self.f_sb,
+                fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"],
+                corner_radius=4, height=18,
+            ).pack(side="left", padx=(6, 3))
+            ctk.CTkLabel(
+                lbl_box, text=" RISK ", font=self.f_sb,
+                fg_color=PALETTE["stop_soft"], text_color=PALETTE["priority"],
+                corner_radius=4, height=18,
+            ).pack(side="left")
+            ctk.CTkButton(
+                parent,
+                text="Disable MDC lookups" if enabled else "Enable MDC lookups...",
+                width=184, height=32, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["stop"] if enabled else PALETTE["primary"],
+                hover_color=PALETTE["stop_hover"] if enabled else PALETTE["primary_hover"],
+                text_color="#ffffff", command=self._do_mdc_toggle,
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            return row + 1
+
+        if kind == "radio_preview_bar":
+            card = self._card(parent, alt=True, radius=10)
+            card.grid(row=row, column=0, columnspan=3, sticky="ew", padx=12, pady=(4, 10))
+            card.grid_columnconfigure(1, weight=1)
+            ctk.CTkButton(
+                card, text="  Live Preview", width=130, height=34, corner_radius=8, font=self.f_bb,
+                fg_color=PALETTE["start"], hover_color=PALETTE["start_hover"], text_color="#ffffff",
+                image=self._icon("play", 13, IC_WHITE), compound="left",
+                command=self._do_radio_preview,
+            ).grid(row=0, column=0, padx=(14, 12), pady=12, sticky="w")
+            self._radio_include_alert = tk.BooleanVar(value=True)
+            ctk.CTkCheckBox(
+                card, text="Include dispatch alert tone before live preview",
+                variable=self._radio_include_alert, font=self.f_b,
+                text_color=PALETTE["text_soft"], fg_color=PALETTE["primary"],
+            ).grid(row=0, column=1, sticky="w", padx=(0, 14), pady=12)
             return row + 1
 
         path = field["path"]
-        val = _get(self.relay.cfg, path)
-        ctk.CTkLabel(parent, text=label, font=self.f_b, text_color=PALETTE["text"],
-                     anchor="w", justify="left").grid(row=row, column=0, sticky="w",
-                                                      padx=(18, 12), pady=6)
+        val = _get(self._staged_cfg, path)
+        path_t = tuple(path)
+
+        ctk.CTkLabel(
+            parent, text=label, font=self.f_b, text_color=PALETTE["text"], anchor="w", justify="left"
+        ).grid(row=row, column=0, sticky="w", padx=(16, 14), pady=6)
+
         if kind == "bool":
             var = tk.BooleanVar(value=bool(val))
-            ctk.CTkSwitch(parent, text="", variable=var, onvalue=True, offvalue=False,
-                          progress_color=PALETTE["primary"]).grid(
-                row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
-            self._getters.append((path, lambda v=var: bool(v.get())))
+            ctk.CTkSwitch(
+                parent, text="", variable=var, onvalue=True, offvalue=False, progress_color=PALETTE["primary"]
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getter = lambda v=var: bool(v.get())
+            getters.append((path, getter))
+            if path_t[0] in ("radiofx", "playback"):
+                self._radio_vars[path_t] = getter
         elif kind == "choice":
-            var = tk.StringVar(value=str(val) if val is not None else field["choices"][0])
-            ctk.CTkOptionMenu(parent, values=field["choices"], variable=var, width=220,
-                              font=self.f_b, fg_color=PALETTE["card_alt"],
-                              button_color=PALETTE["primary"], button_hover_color=PALETTE["primary_hover"],
-                              text_color=PALETTE["text"]).grid(
-                row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
-            self._getters.append((path, lambda v=var: v.get()))
+            choices = list(field["choices"])
+            cur_s = str(val) if val is not None else choices[0]
+            if cur_s not in choices:
+                choices = [cur_s] + choices
+            var = tk.StringVar(value=cur_s)
+            ctk.CTkOptionMenu(
+                parent, values=choices, variable=var, width=230, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+                button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getters.append((path, lambda v=var: v.get()))
+        elif kind == "elevenlabs_model":
+            models = list(ELEVENLABS_MODELS)
+            cur_s = str(val) if val else models[0]
+            if cur_s not in models:
+                models = [cur_s] + models
+            var = tk.StringVar(value=cur_s)
+            box = ctk.CTkFrame(parent, fg_color="transparent")
+            box.grid(row=row, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
+            menu = ctk.CTkOptionMenu(
+                box, values=models, variable=var, width=230, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+                button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+            )
+            menu.pack(side="left", padx=(0, 8))
+            ctk.CTkButton(
+                box, text="Fetch Models", width=112, height=32, corner_radius=8, font=self.f_sb,
+                fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"],
+                hover_color=PALETTE["neutral_hover"], command=self._do_fetch_el_models,
+            ).pack(side="left")
+            self._el_model_menu = menu
+            self._el_model_var = var
+            row += 1
+            self._el_fetch_lbl = ctk.CTkLabel(
+                parent, text="Default: eleven_v4", font=self.f_s, text_color=PALETTE["muted"], anchor="w"
+            )
+            self._el_fetch_lbl.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 4))
+            getters.append((path, lambda v=var: v.get()))
+        elif kind == "audio_device":
+            opts = self._audio_device_options()
+            labels = [lbl for _, lbl in opts]
+            idx_to_lbl = {idx: lbl for idx, lbl in opts}
+            lbl_to_idx = {lbl: idx for idx, lbl in opts}
+            cur_dev = val if val not in ("", "default") else None
+            var = tk.StringVar(value=idx_to_lbl.get(cur_dev, labels[0]))
+            ctk.CTkOptionMenu(
+                parent, values=labels, variable=var, width=280, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+                button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getter = lambda v=var, m=lbl_to_idx: m.get(v.get(), None)
+            getters.append((path, getter))
+            if path_t[0] == "playback":
+                self._radio_vars[path_t] = getter
         elif kind == "monitor":
             opts = self._monitor_options()
             labels = [lbl for _, lbl in opts]
-            idx_to_label = {idx: lbl for idx, lbl in opts}
-            label_to_idx = {lbl: idx for idx, lbl in opts}
+            idx_to_lbl = {idx: lbl for idx, lbl in opts}
+            lbl_to_idx = {lbl: idx for idx, lbl in opts}
             cur = int(val) if isinstance(val, (int, float)) else 0
-            var = tk.StringVar(value=idx_to_label.get(cur, labels[0]))
-            ctk.CTkOptionMenu(parent, values=labels, variable=var, width=260,
-                              font=self.f_b, fg_color=PALETTE["card_alt"],
-                              button_color=PALETTE["primary"], button_hover_color=PALETTE["primary_hover"],
-                              text_color=PALETTE["text"]).grid(
-                row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
-            self._getters.append((path, lambda v=var, m=label_to_idx: m.get(v.get(), 0)))
+            var = tk.StringVar(value=idx_to_lbl.get(cur, labels[0]))
+            ctk.CTkOptionMenu(
+                parent, values=labels, variable=var, width=250, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+                button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getters.append((path, lambda v=var, m=lbl_to_idx: m.get(v.get(), 0)))
         elif kind == "slider":
             lo, hi = float(field.get("from", 0.0)), float(field.get("to", 1.0))
-            var = tk.DoubleVar(value=float(val) if val is not None else lo)
-            valuelbl = ctk.CTkLabel(parent, text=f"{var.get():.2f}", font=self.f_bb,
-                                    text_color=PALETTE["primary"], width=44)
-            valuelbl.grid(row=row, column=2, sticky="e", padx=(6, 18), pady=6)
-            ctk.CTkSlider(parent, from_=lo, to=hi, variable=var, number_of_steps=100,
-                          progress_color=PALETTE["primary"], button_color=PALETTE["primary"],
-                          button_hover_color=PALETTE["primary_hover"],
-                          command=lambda x, l=valuelbl: l.configure(text=f"{float(x):.2f}")).grid(
-                row=row, column=1, sticky="ew", padx=12, pady=6)
-            self._getters.append((path, lambda v=var: round(float(v.get()), 3)))
+            cur_v = max(lo, min(hi, float(val) if val is not None else lo))
+            var = tk.DoubleVar(value=cur_v)
+            vlbl = ctk.CTkLabel(parent, text=f"{cur_v:.2f}", font=self.f_bb, text_color=PALETTE["cyan"], width=46)
+            vlbl.grid(row=row, column=2, sticky="e", padx=(6, 16), pady=6)
+            ctk.CTkSlider(
+                parent, from_=lo, to=hi, variable=var, number_of_steps=100,
+                progress_color=PALETTE["primary"], button_color=PALETTE["cyan"],
+                button_hover_color=PALETTE["primary_hover"],
+                command=lambda x, l=vlbl: l.configure(text=f"{float(x):.2f}"),
+            ).grid(row=row, column=1, sticky="ew", padx=12, pady=6)
+            getter = lambda v=var: round(float(v.get()), 3)
+            getters.append((path, getter))
+            if path_t[0] in ("radiofx", "playback"):
+                self._radio_vars[path_t] = getter
+                if not hasattr(self, "_radio_sliders"):
+                    self._radio_sliders = {}
+                self._radio_sliders[path_t] = (var, vlbl)
+        elif kind == "beat_range":
+            cur = f"{val[0]} - {val[1]}" if isinstance(val, (list, tuple)) and len(val) >= 2 else str(val or "")
+            ent = ctk.CTkEntry(
+                parent, width=220, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            )
+            if cur:
+                ent.insert(0, cur)
+            ent.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+
+            def _get_br(e=ent):
+                nums = [int(n) for n in re.findall(r"\d+", e.get())]
+                return [min(nums[0], nums[1]), max(nums[0], nums[1])] if len(nums) >= 2 else []
+
+            getters.append((path, _get_br))
+        elif kind == "int_list":
+            cur = ", ".join(str(x) for x in val) if isinstance(val, list) else str(val or "")
+            ent = ctk.CTkEntry(
+                parent, width=280, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            )
+            if cur:
+                ent.insert(0, cur)
+            ent.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getters.append(
+                (path, lambda e=ent: [int(n) for n in re.findall(r"\d+", e.get())])
+            )
         elif kind == "list":
-            cur = val
-            if isinstance(cur, list):
-                cur = ", ".join(str(x) for x in cur)
-            ent = ctk.CTkEntry(parent, width=320, font=self.f_b, fg_color=PALETTE["card_alt"],
-                               border_color=PALETTE["border"], text_color=PALETTE["text"])
+            cur = ", ".join(str(x) for x in val) if isinstance(val, list) else str(val or "")
+            ent = ctk.CTkEntry(
+                parent, width=320, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            )
             if cur:
-                ent.insert(0, str(cur))
+                ent.insert(0, cur)
             ent.grid(row=row, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
-            self._getters.append(
-                (path, lambda e=ent: [s.strip() for s in e.get().replace("\n", ",").split(",")
-                                      if s.strip()]))
+            getters.append(
+                (path, lambda e=ent: [s.strip() for s in e.get().replace("\n", ",").split(",") if s.strip()])
+            )
         elif kind == "lines":
-            cur = val
-            if isinstance(cur, list):
-                cur = "\n".join(str(x) for x in cur)
-            box = ctk.CTkTextbox(parent, width=320, height=92, font=self.f_mono,
-                                 fg_color=PALETTE["card_alt"], border_width=1,
-                                 border_color=PALETTE["border"], text_color=PALETTE["text"],
-                                 wrap="none")
+            cur = "\n".join(str(x) for x in val) if isinstance(val, list) else str(val or "")
+            box = ctk.CTkTextbox(
+                parent, width=320, height=84, font=self.f_mono,
+                fg_color=PALETTE["card_alt"], border_width=1,
+                border_color=PALETTE["border"], text_color=PALETTE["text"], wrap="none",
+            )
             if cur:
-                box.insert("1.0", str(cur))
+                box.insert("1.0", cur)
             box.grid(row=row, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
-            # One entry per line; do NOT split on commas (regex uses commas, e.g. {0,2}).
-            self._getters.append(
-                (path, lambda b=box: [ln.strip() for ln in b.get("1.0", "end").splitlines()
-                                      if ln.strip()]))
+            getters.append(
+                (path, lambda b=box: [ln.strip() for ln in b.get("1.0", "end").splitlines() if ln.strip()])
+            )
         elif kind == "file":
-            ent = ctk.CTkEntry(parent, width=320, font=self.f_b, fg_color=PALETTE["card_alt"],
-                               border_color=PALETTE["border"], text_color=PALETTE["text"])
+            ent = ctk.CTkEntry(
+                parent, width=250, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            )
             if val:
                 ent.insert(0, str(val))
             ent.grid(row=row, column=1, sticky="ew", padx=12, pady=6)
-            ctk.CTkButton(parent, text="Browse...", width=100, height=34, corner_radius=10,
-                          font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                          hover_color=PALETTE["neutral_hover"],
-                          command=lambda e=ent, f=field: self._do_browse_file(e, f)).grid(
-                row=row, column=2, sticky="e", padx=(6, 18), pady=6)
-            self._getters.append((path, lambda e=ent: e.get().strip()))
+            ctk.CTkButton(
+                parent, text="Browse...", width=88, height=32, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                hover_color=PALETTE["neutral_hover"],
+                command=lambda e=ent, f=field: self._do_browse_file(e, f),
+            ).grid(row=row, column=2, sticky="e", padx=(6, 16), pady=6)
+            getters.append((path, lambda e=ent: e.get().strip()))
         elif kind == "hotkey":
             var = tk.StringVar(value=str(val) if val else "")
             box = ctk.CTkFrame(parent, fg_color="transparent")
             box.grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
-            ctk.CTkLabel(box, textvariable=var, font=self.f_bb, text_color=PALETTE["primary"],
-                         width=120, anchor="w").grid(row=0, column=0, padx=(0, 8))
-            rec = ctk.CTkButton(box, text="Record", width=90, height=32, corner_radius=8,
-                                font=self.f_bb, fg_color=PALETTE["primary"],
-                                hover_color=PALETTE["primary_hover"])
+            ctk.CTkLabel(
+                box, textvariable=var, font=self.f_bb, text_color=PALETTE["cyan"],
+                fg_color=PALETTE["card_alt"], corner_radius=7, width=104, height=28,
+            ).pack(side="left", padx=(0, 8))
+            rec = ctk.CTkButton(
+                box, text="Record", width=80, height=28, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+            )
             rec.configure(command=lambda v=var, b=rec: self._record_hotkey(v, b))
-            rec.grid(row=0, column=1, padx=4)
-            ctk.CTkButton(box, text="Clear", width=70, height=32, corner_radius=8, font=self.f_bb,
-                          fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                          hover_color=PALETTE["neutral_hover"],
-                          command=lambda v=var: v.set("")).grid(row=0, column=2, padx=4)
-            self._getters.append((path, lambda v=var: v.get().strip()))
+            rec.pack(side="left", padx=3)
+            ctk.CTkButton(
+                box, text="Clear", width=60, height=28, corner_radius=7, font=self.f_sb,
+                fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                hover_color=PALETTE["neutral_hover"], command=lambda v=var: v.set(""),
+            ).pack(side="left", padx=3)
+            getters.append((path, lambda v=var: v.get().strip()))
         else:
             show = "\u2022" if kind == "secret" else ""
-            ent = ctk.CTkEntry(parent, width=320, font=self.f_b, show=show,
-                               fg_color=PALETTE["card_alt"], border_color=PALETTE["border"],
-                               text_color=PALETTE["text"])
+            ent = ctk.CTkEntry(
+                parent, width=320, height=32, font=self.f_b, show=show,
+                fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            )
             if val is not None:
                 ent.insert(0, str(val))
             ent.grid(row=row, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
-            self._getters.append((path, lambda e=ent, k=kind: self._coerce(e.get(), k)))
+            if path_t == ("tts", "elevenlabs", "api_key"):
+                self._el_api_entry = ent
+            getter = lambda e=ent, k=kind: self._coerce(e.get(), k)
+            getters.append((path, getter))
+            if path_t[0] in ("radiofx", "playback"):
+                self._radio_vars[path_t] = getter
 
         row += 1
         if hint:
-            ctk.CTkLabel(parent, text=hint, font=self.f_s, text_color=PALETTE["muted"],
-                         anchor="w", justify="left", wraplength=560).grid(
-                row=row, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 6))
+            ctk.CTkLabel(
+                parent, text=hint, font=self.f_s, text_color=PALETTE["muted"],
+                anchor="w", justify="left", wraplength=520,
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 5))
             row += 1
         return row
 
-    @staticmethod
-    def _hud_text(region):
-        return f"Current: {region}" if region else "Current: not set"
+    def _do_radio_preview(self):
+        rx_cfg = copy.deepcopy(self._staged_cfg.get("radiofx") or {})
+        pb_cfg = copy.deepcopy(self._staged_cfg.get("playback") or {})
+        for path_t, getter in self._radio_vars.items():
+            try:
+                val = getter()
+                if path_t[0] == "radiofx":
+                    rx_cfg[path_t[1]] = val
+                elif path_t[0] == "playback":
+                    pb_cfg[path_t[1]] = val
+            except Exception:
+                pass
+        inc_alert = bool(self._radio_include_alert.get()) if self._radio_include_alert is not None else True
+        self._flash_hint("Playing live radio preview...", ok=True)
+        threading.Thread(
+            target=lambda: self.relay.preview_radio_profile(rx_cfg, pb_cfg, include_alert=inc_alert),
+            daemon=True,
+        ).start()
+
+    def _do_fetch_el_models(self):
+        if fetch_elevenlabs_models is None:
+            return
+        api_key = ""
+        if self._el_api_entry is not None:
+            try:
+                api_key = self._el_api_entry.get().strip()
+            except Exception:
+                pass
+        if not api_key:
+            api_key = str(_get(self._staged_cfg, ["tts", "elevenlabs", "api_key"], "") or "").strip()
+        if self._el_fetch_lbl is not None:
+            self._el_fetch_lbl.configure(text="Fetching TTS models from ElevenLabs...", text_color=PALETTE["cyan"])
+
+        def _work():
+            ok, ids, msg = fetch_elevenlabs_models(api_key)
+            def _apply():
+                if self._el_model_menu is not None and ids:
+                    cur = self._el_model_var.get() if self._el_model_var is not None else ""
+                    vals = list(ids)
+                    if cur and cur not in vals:
+                        vals.append(cur)
+                    self._el_model_menu.configure(values=vals)
+                if self._el_fetch_lbl is not None:
+                    self._el_fetch_lbl.configure(
+                        text=msg,
+                        text_color=PALETTE["start"] if ok else PALETTE["warn"],
+                    )
+            self._safe_after(_apply)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+
+    def _build_diagnostics(self):
+        page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
+        page.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(page, text="Diagnostics & Secure Bug Report", font=self.f_hero, text_color=PALETTE["text"]).grid(
+            row=0, column=0, sticky="w", padx=24, pady=(18, 2)
+        )
+        ctk.CTkLabel(
+            page,
+            text="Validated, rate-limited reporting with zero exposed credentials — plus live console telemetry.",
+            font=self.f_b, text_color=PALETTE["muted"],
+        ).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 10))
+
+        form = self._card(page)
+        form.grid(row=2, column=0, sticky="ew", padx=24, pady=6)
+        form.grid_columnconfigure(0, weight=1)
+
+        meta_row = ctk.CTkFrame(form, fg_color="transparent")
+        meta_row.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 8))
+        ctk.CTkLabel(meta_row, text="Category:", font=self.f_bb, text_color=PALETTE["text"]).pack(side="left", padx=(0, 8))
+        self._bug_cat = tk.StringVar(value=VALID_CATEGORIES[0])
+        ctk.CTkOptionMenu(
+            meta_row, values=list(VALID_CATEGORIES), variable=self._bug_cat, width=180, height=32, font=self.f_s,
+            fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+            button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+        ).pack(side="left", padx=(0, 18))
+
+        ctk.CTkLabel(meta_row, text="Severity:", font=self.f_bb, text_color=PALETTE["text"]).pack(side="left", padx=(0, 8))
+        self._bug_sev = tk.StringVar(value="Normal")
+        ctk.CTkOptionMenu(
+            meta_row, values=list(VALID_SEVERITIES), variable=self._bug_sev, width=116, height=32, font=self.f_s,
+            fg_color=PALETTE["card_alt"], button_color=PALETTE["neutral"],
+            button_hover_color=PALETTE["neutral_hover"], text_color=PALETTE["text"],
+        ).pack(side="left")
+
+        ctk.CTkLabel(form, text="What went wrong? (min. 12 characters)", font=self.f_s, text_color=PALETTE["muted"]).grid(
+            row=1, column=0, sticky="w", padx=18, pady=(2, 2)
+        )
+        self._bug_entry = ctk.CTkTextbox(
+            form, height=104, font=self.f_b, corner_radius=9,
+            fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
+            border_width=1, border_color=PALETTE["border"], wrap="word",
+        )
+        self._bug_entry.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+
+        bot_row = ctk.CTkFrame(form, fg_color="transparent")
+        bot_row.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 10))
+        bot_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(bot_row, text="Contact (optional):", font=self.f_s, text_color=PALETTE["muted"]).grid(row=0, column=0, padx=(0, 8))
+        self._bug_contact = ctk.CTkEntry(
+            bot_row, height=32, font=self.f_b, corner_radius=8,
+            fg_color=PALETTE["card_alt"], border_color=PALETTE["border"], text_color=PALETTE["text"],
+            placeholder_text="Discord handle or GitHub username",
+        )
+        self._bug_contact.grid(row=0, column=1, sticky="ew", padx=(0, 14))
+
+        self._bug_include_diag = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            bot_row, text="Attach redacted diagnostic logs", variable=self._bug_include_diag,
+            font=self.f_s, text_color=PALETTE["text_soft"], fg_color=PALETTE["primary"],
+        ).grid(row=0, column=2, sticky="e")
+
+        actions = ctk.CTkFrame(form, fg_color="transparent")
+        actions.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 14))
+        actions.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkButton(
+            actions, text="  Submit Report", image=self._icon("flag", 14, IC_WHITE), compound="left",
+            font=self.f_bb, height=36, corner_radius=8, fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"], text_color="#ffffff", command=self._send_bug,
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            actions, text="Open GitHub Issue", width=138, height=36, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"],
+            hover_color=PALETTE["neutral_hover"], command=self._open_github_issue,
+        ).grid(row=0, column=2, padx=4)
+        ctk.CTkButton(
+            actions, text="Save File", width=90, height=36, corner_radius=8, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], command=self._save_bug_report,
+        ).grid(row=0, column=3, padx=3)
+        ctk.CTkButton(
+            actions, text="Copy", width=68, height=36, corner_radius=8, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+            hover_color=PALETTE["neutral_hover"], command=self._copy_bug_report,
+        ).grid(row=0, column=4, padx=(3, 0))
+
+        self._bug_status = ctk.CTkLabel(
+            actions, text="API keys, tokens, cookies, and usernames are automatically redacted.",
+            font=self.f_s, text_color=PALETTE["muted"], wraplength=680, justify="left",
+        )
+        self._bug_status.grid(row=1, column=0, columnspan=5, sticky="w", pady=(8, 0))
+
+        console = self._card(page)
+        console.grid(row=3, column=0, sticky="ew", padx=24, pady=(8, 20))
+        console.grid_columnconfigure(0, weight=1)
+        ch = ctk.CTkFrame(console, fg_color="transparent")
+        ch.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 6))
+        ch.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            ch, text="  Live Diagnostics Console", font=self.f_h, text_color=PALETTE["text"],
+            image=self._icon("terminal", 15, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(ch, text="Copy", width=64, height=26, corner_radius=7, font=self.f_sb,
+                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                      hover_color=PALETTE["neutral_hover"], command=self._copy_debug).grid(row=0, column=1, padx=4)
+        ctk.CTkButton(ch, text="Clear", width=64, height=26, corner_radius=7, font=self.f_sb,
+                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
+                      hover_color=PALETTE["neutral_hover"], command=self._clear_debug).grid(row=0, column=2)
+
+        self._debug_box = ctk.CTkTextbox(
+            console, height=240, font=self.f_mono, corner_radius=9,
+            fg_color=PALETTE["mono_bg"], text_color=PALETTE["mono_fg"], border_width=0, wrap="none",
+        )
+        self._debug_box.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 14))
+        self._debug_box.configure(state="disabled")
+        return page
+
+
+    def _build_about(self):
+        page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
+        page.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(page, text="About & Software Updates", font=self.f_hero, text_color=PALETTE["text"]).grid(
+            row=0, column=0, sticky="w", padx=24, pady=(18, 8)
+        )
+
+        hero = self._card(page)
+        hero.grid(row=1, column=0, sticky="ew", padx=24, pady=6)
+        hero.grid_columnconfigure(1, weight=1)
+        logo = icons.get_app_logo(64, mono=True) if icons is not None else None
+        ctk.CTkLabel(hero, text="" if logo else "911", image=logo, font=self.f_hero).grid(
+            row=0, column=0, rowspan=2, padx=(20, 16), pady=18
+        )
+        ctk.CTkLabel(hero, text=f"911 Dispatch Relay  v{APP_VERSION}", font=self.f_title, text_color=PALETTE["text"]).grid(
+            row=0, column=1, sticky="sw", pady=(18, 2)
+        )
+        ctk.CTkLabel(
+            hero,
+            text="Local LSPD CAD dispatch companion for GTA World FiveM.\n"
+                 "Features FiveM live capture, offline Brain filtering, configurable Station/Division/RD\n"
+                 "routing, Security Firm vehicle spawn-code mapping, and 6-profile local DSP radio simulation.",
+            font=self.f_b, text_color=PALETTE["text_soft"], justify="left", anchor="w",
+        ).grid(row=1, column=1, sticky="nw", pady=(0, 18), padx=(0, 20))
+
+        upd = self._card(page)
+        upd.grid(row=2, column=0, sticky="ew", padx=24, pady=6)
+        upd.grid_columnconfigure(3, weight=1)
+        ctk.CTkLabel(
+            upd, text="  Software Updates (ETag Cached + Web Fallback)", font=self.f_h, text_color=PALETTE["text"],
+            image=self._icon("download", 16, IC_CYAN), compound="left",
+        ).grid(row=0, column=0, columnspan=4, sticky="w", padx=20, pady=(16, 4))
+
+        self._upd_status = ctk.CTkLabel(
+            upd, text=f"Installed version: v{APP_VERSION}", font=self.f_b, text_color=PALETTE["muted"], anchor="w"
+        )
+        self._upd_status.grid(row=1, column=0, columnspan=4, sticky="w", padx=20)
+        self._upd_bar = ctk.CTkProgressBar(upd, height=8, corner_radius=4, progress_color=PALETTE["primary"])
+        self._upd_bar.set(0)
+        self._upd_bar.grid(row=2, column=0, columnspan=4, sticky="ew", padx=20, pady=(8, 0))
+        self._upd_bar.grid_remove()
+
+        self._upd_btn = ctk.CTkButton(
+            upd, text="  Check for Updates", height=36, width=174, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff",
+            image=self._icon("reload", 14, IC_WHITE), compound="left",
+            command=lambda: self._check_updates(manual=True, popup=False),
+        )
+        self._upd_btn.grid(row=3, column=0, sticky="w", padx=(20, 8), pady=(12, 16))
+
+        self._upd_install = ctk.CTkButton(
+            upd, text="  Update & Restart", height=36, width=180, corner_radius=8, font=self.f_bb,
+            fg_color=PALETTE["start"], hover_color=PALETTE["start_hover"], text_color="#ffffff",
+            image=self._icon("save", 14, IC_WHITE), compound="left", command=self._do_install_update,
+        )
+        self._upd_install.grid(row=3, column=1, sticky="w", padx=(0, 8), pady=(12, 16))
+        self._upd_install.grid_remove()
+
+        ctk.CTkButton(
+            upd, text="Open Releases Page", height=36, width=152, corner_radius=8, font=self.f_sb,
+            fg_color=PALETTE["neutral"], text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
+            command=lambda: webbrowser.open("https://github.com/coopik/GTAW-Dispatch-Relay/releases"),
+        ).grid(row=3, column=2, sticky="w", pady=(12, 16))
+
+        try:
+            if (
+                _get(self.relay.cfg, ["updates", "enabled"], True)
+                and _get(self.relay.cfg, ["updates", "check_on_start"], True)
+                and not getattr(self, "_upd_started", False)
+            ):
+                self._upd_started = True
+                self.after(2200, lambda: self._check_updates(manual=False, popup=True))
+        except Exception:
+            pass
+        return page
+
+
+    def _tick(self):
+        if self._closing:
+            return
+        st = self.relay.stats()
+        running = st["running"]
+        playing = st["playing"]
+        pending = st["queue"]
+        speaking = playing or (running and pending > 0)
+
+        if speaking:
+            color, txt, sub = PALETTE["speak"], "ON AIR — SPEAKING", "Transmitting dispatch audio"
+        elif running:
+            if st["capture_attached"]:
+                color, txt, sub = PALETTE["live"], "LISTENING (LIVE FIVEM)", f"Connected directly to FiveM ({st['capture_lines']} lines)"
+            else:
+                color, txt, sub = PALETTE["live"], "LISTENING", "Watching chat log for 911 & radio traffic"
+        else:
+            color, txt, sub = PALETTE["idle"], "IDLE", "Press Start Relay to monitor GTA World chat"
+
+        try:
+            self._side_status.configure(
+                text=f"\u25cf  {'Speaking' if speaking else ('Listening' if running else 'Idle')}",
+                text_color=color,
+            )
+            callsigns = _get(self.relay.cfg, ["location", "callsigns"], []) or []
+            cs_label = ", ".join(callsigns[:2]) if callsigns else "All units"
+            self._side_unit.configure(text=f"Unit: {cs_label}")
+            self._side_queue.configure(text=f"Queue: {pending}  |  Local only")
+        except Exception:
+            pass
+
+        if self._current_page == "home":
+            try:
+                self._hero_banner.set_status(running, speaking)
+                div_lbl = divisions.manager().active_label() if divisions is not None else "All Divisions"
+                tts_p = str(_get(self.relay.cfg, ["tts", "provider"], "edge")).capitalize()
+                self._home_patrol_pill.configure(text=f"  Patrol: {div_lbl}  •  Voice: {tts_p}  ")
+            except Exception:
+                pass
+        elif self._current_page == "command":
+            try:
+                self._status_beacon.configure(fg_color=color)
+                self._status_text.configure(text=txt)
+                self._status_sub.configure(text=sub)
+                if st["capture_attached"]:
+                    self._capture_badge.configure(text="  FIVEM LIVE  ", fg_color=PALETTE["start_soft"], text_color=PALETTE["start"])
+                elif running:
+                    self._capture_badge.configure(text="  LOG WATCHER  ", fg_color=PALETTE["primary_soft"], text_color=PALETTE["cyan"])
+                else:
+                    self._capture_badge.configure(text="  STANDBY  ", fg_color=PALETTE["card"], text_color=PALETTE["muted"])
+
+                self._kpi_broadcast[0].configure(text=str(st["broadcast"]))
+                self._kpi_priority[0].configure(text=str(st["priority"]))
+                self._kpi_filtered[0].configure(text=str(st["suppressed"]))
+                div_lbl = divisions.manager().active_label() if divisions is not None else "All Divisions"
+                short_div = "All"
+                if "South Central" in div_lbl:
+                    short_div = "South C."
+                elif "West Valley" in div_lbl:
+                    short_div = "West V."
+                elif "Vinewood" in div_lbl:
+                    short_div = "Vinewood"
+                elif "Supervisor" in div_lbl:
+                    short_div = "Supv."
+                self._kpi_units[0].configure(text=short_div)
+                units = st["units"]
+                if units:
+                    latest = max(units.values(), key=lambda u: u.get("updated", 0))
+                    loc_bit = f" @ {latest['location']}" if latest.get("location") else ""
+                    self._kpi_units[1].configure(text=f"{latest['callsign']}: {latest['status']}{loc_bit}"[:36])
+                else:
+                    self._kpi_units[1].configure(text=div_lbl[:36])
+            except Exception:
+                pass
+            self._render_recent()
+            self._render_drawer(force=False)
+        elif self._current_page == "bugs":
+            self._render_debug(force=False)
+
+        self.after(650, self._tick)
+
+    def _render_recent(self):
+        items = list(self.relay.recent)
+        sig = (
+            len(items),
+            items[0]["time"] if items else None,
+            items[0]["dispatch"] if items else None,
+            self._theme_mode,
+        )
+        if sig == self._recent_sig:
+            return
+        self._recent_sig = sig
+
+        for child in self._recent_frame.winfo_children():
+            child.destroy()
+
+        if not items:
+            ctk.CTkLabel(
+                self._recent_frame,
+                text="No dispatch traffic yet. Press Start Relay or use Quick Simulate above.",
+                font=self.f_b, text_color=PALETTE["muted"],
+            ).grid(row=0, column=0, sticky="w", padx=16, pady=16)
+            return
+
+        for idx, item in enumerate(items[:25]):
+            disp = item.get("dispatch") or ""
+            skipped = bool(item.get("skipped")) or disp.startswith("(skipped")
+            is_prio = bool(item.get("priority"))
+            ftype = str(item.get("type") or "call").lower()
+            is_update = bool(item.get("is_update"))
+            div_name = item.get("division") or ""
+            rd_code = item.get("rd") or ""
+
+            if skipped:
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["suppressed"], "SKIPPED", PALETTE["card"], PALETTE["muted"]
+            elif is_prio:
+                stripe = PALETTE["priority"]
+                badge_txt = "UPDATE • CODE 3" if is_update else "CODE 3"
+                badge_bg, badge_fg = PALETTE["stop_soft"], PALETTE["priority"]
+            elif ftype == "alarm":
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["accent"], "ALARM", PALETTE["card"], PALETTE["accent"]
+            elif ftype in ("code6", "code7", "clear", "cad", "opg", "eow", "out_status"):
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["ok"], ftype.upper(), PALETTE["start_soft"], PALETTE["ok"]
+            elif ftype == "mdc":
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["cyan"], "MDC", PALETTE["primary_soft"], PALETTE["cyan"]
+            else:
+                stripe = PALETTE["routine"]
+                badge_txt = "UPDATE • CODE 2" if is_update else "CODE 2"
+                badge_bg, badge_fg = PALETTE["primary_soft"], PALETTE["routine"]
+
+            card = self._card(self._recent_frame, alt=True, radius=9)
+            card.grid(row=idx, column=0, sticky="ew", padx=8, pady=4)
+            card.grid_columnconfigure(1, weight=1)
+
+            ctk.CTkFrame(card, width=4, height=36, corner_radius=2, fg_color=stripe).grid(
+                row=0, column=0, rowspan=2, sticky="ns", padx=(8, 10), pady=8
+            )
+
+            meta = ctk.CTkFrame(card, fg_color="transparent")
+            meta.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(7, 2))
+            meta.grid_columnconfigure(3, weight=1)
+
+            ctk.CTkLabel(
+                meta, text=f" {badge_txt} ", font=self.f_sb,
+                fg_color=badge_bg, text_color=badge_fg, corner_radius=5, height=19,
+            ).grid(row=0, column=0, padx=(0, 6))
+
+            if div_name or rd_code:
+                geo_tag = " • ".join(p for p in (div_name.upper() if div_name else "", f"RD {rd_code}" if rd_code else "") if p)
+                ctk.CTkLabel(
+                    meta, text=f" {geo_tag} ", font=self.f_sb,
+                    fg_color=PALETTE["card"], text_color=PALETTE["cyan"], corner_radius=5, height=19,
+                ).grid(row=0, column=1, padx=(0, 6))
+
+            ctk.CTkLabel(meta, text=item.get("time", ""), font=self.f_mono, text_color=PALETTE["muted"]).grid(
+                row=0, column=2, padx=(0, 8)
+            )
+            ctk.CTkLabel(meta, text=item.get("raw", ""), font=self.f_s, text_color=PALETTE["muted"], anchor="w").grid(
+                row=0, column=3, sticky="ew"
+            )
+
+            if disp and not skipped:
+                ctk.CTkButton(
+                    meta, text="Replay", width=56, height=20, corner_radius=5, font=self.f_sb,
+                    fg_color=PALETTE["neutral"], text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
+                    command=lambda d=disp, p=is_prio: threading.Thread(
+                        target=lambda: self.relay.replay_dispatch(d, priority=p), daemon=True
+                    ).start(),
+                ).grid(row=0, column=4, sticky="e", padx=(6, 0))
+
+            if disp:
+                ctk.CTkLabel(
+                    card, text=disp, font=self.f_s if skipped else self.f_b,
+                    text_color=PALETTE["muted"] if skipped else PALETTE["text"],
+                    anchor="w", justify="left", wraplength=740,
+                ).grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=(0, 8))
+
+
+    def _on_sim_preset_pick(self, name: str):
+        for n, sample in SIMULATOR_SAMPLES:
+            if n == name:
+                self._sim_entry.delete(0, "end")
+                self._sim_entry.insert(0, sample.replace("\n", " | "))
+                return
+
+    def _do_simulate(self):
+        raw = self._sim_entry.get().strip()
+        if not raw:
+            return
+        picked = self._sim_choice.get()
+        for n, sample in SIMULATOR_SAMPLES:
+            if n == picked and raw == sample.replace("\n", " | "):
+                raw = sample
+                break
+        threading.Thread(target=lambda: self.relay.simulate_line(raw, speak=True), daemon=True).start()
+
+    def _select_drawer_tab(self, key: str):
+        self._active_drawer_tab = key
+        for k, btn in self._drawer_tabs.items():
+            active = k == key
+            btn.configure(
+                fg_color=PALETTE["primary"] if active else PALETTE["card_alt"],
+                text_color="#ffffff" if active else PALETTE["text_soft"],
+                hover_color=PALETTE["primary_hover"] if active else PALETTE["neutral_hover"],
+            )
+        self._log_box.grid_remove()
+        self._preview_box.grid_remove()
+        self._credits_panel.grid_remove()
+        if key == "log":
+            self._log_box.grid(row=0, column=0, sticky="ew")
+            self._drawer_action.configure(text="Clear Log")
+        elif key == "chat":
+            self._preview_box.grid(row=0, column=0, sticky="ew")
+            self._drawer_action.configure(text="Clear Chat")
+        else:
+            self._credits_panel.grid(row=0, column=0, sticky="ew")
+            self._drawer_action.configure(text="Refresh")
+        self._render_drawer(force=True)
+
+    def _drawer_action_click(self):
+        if self._active_drawer_tab == "log":
+            self._log_lines.clear()
+            self._log_rendered_count = 0
+            self._log_version += 1
+            self._render_log(force=True)
+        elif self._active_drawer_tab == "chat":
+            self._do_clear_chat()
+        else:
+            self._refresh_credits()
+
+    def _render_drawer(self, force: bool = False):
+        if self._active_drawer_tab == "log":
+            self._render_log(force=force)
+        elif self._active_drawer_tab == "chat":
+            self._render_preview(force=force)
+
+    def _render_log(self, force: bool = False):
+        if not force and self._log_version == getattr(self, "_last_log_ver", -1):
+            return
+        self._last_log_ver = self._log_version
+        lines = list(self._log_lines)
+        try:
+            self._log_box.configure(state="normal")
+            if force or self._log_rendered_count > len(lines) or self._log_rendered_count == 0:
+                self._log_box.delete("1.0", "end")
+                if lines:
+                    self._log_box.insert("end", "\n".join(lines) + "\n")
+                self._log_rendered_count = len(lines)
+            else:
+                chunk = lines[self._log_rendered_count:]
+                if chunk:
+                    self._log_box.insert("end", "\n".join(chunk) + "\n")
+                    self._log_rendered_count = len(lines)
+            self._log_box.see("end")
+            self._log_box.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _render_preview(self, force: bool = False):
+        try:
+            lines = list(getattr(self.relay, "input_preview", []))
+        except Exception:
+            lines = []
+        sig = (len(lines), lines[-1] if lines else None)
+        if not force and sig == self._preview_sig:
+            return
+        self._preview_sig = sig
+        body = "\n".join(lines) if lines else "No chat lines received yet. Press Start Relay to watch live GTA World chat."
+        try:
+            self._preview_box.configure(state="normal")
+            self._preview_box.delete("1.0", "end")
+            self._preview_box.insert("end", body)
+            self._preview_box.see("end")
+            self._preview_box.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _build_credits_panel(self, parent):
+        panel = ctk.CTkFrame(parent, fg_color=PALETTE["card_alt"], corner_radius=8)
+        panel.grid_columnconfigure(0, weight=1)
+        self._el_line = ctk.CTkLabel(panel, text="Voice: checking...", font=self.f_bb, text_color=PALETTE["text"], anchor="w")
+        self._el_line.grid(row=0, column=0, sticky="w", padx=14, pady=(10, 4))
+        self._el_bar = ctk.CTkProgressBar(panel, height=7, corner_radius=4, progress_color=PALETTE["primary"])
+        self._el_bar.set(0)
+        self._el_bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 4))
+        self._el_sub = ctk.CTkLabel(panel, text="", font=self.f_s, text_color=PALETTE["muted"], anchor="w")
+        self._el_sub.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 4))
+        self._llm_line = ctk.CTkLabel(panel, text="Dispatch AI: checking...", font=self.f_bb, text_color=PALETTE["text"], anchor="w")
+        self._llm_line.grid(row=3, column=0, sticky="w", padx=14, pady=(2, 10))
+        self.after(1600, self._refresh_credits)
+        return panel
+
+    def _refresh_credits(self):
+        threading.Thread(target=self._credits_worker, daemon=True).start()
+
+    def _credits_worker(self):
+        cfg = self.relay.cfg
+        el = {"ok": False, "error": "using free Edge voice"}
+        llm = {"ok": False, "error": "offline generator"}
+        if usage is not None:
+            try:
+                prov = str(_get(cfg, ["tts", "provider"], "")).lower()
+                if prov == "elevenlabs":
+                    el = usage.elevenlabs_credits(_get(cfg, ["tts", "elevenlabs", "api_key"], "") or "")
+            except Exception as exc:
+                el = {"ok": False, "error": str(exc)}
+            try:
+                if _get(cfg, ["llm", "enabled"], False) and _get(cfg, ["llm", "api_key"], ""):
+                    llm = usage.openai_credits(_get(cfg, ["llm", "base_url"], "") or "", _get(cfg, ["llm", "api_key"], "") or "")
+            except Exception as exc:
+                llm = {"ok": False, "error": str(exc)}
+        self._safe_after(lambda: self._apply_credits(el, llm))
+
+    def _apply_credits(self, el, llm):
+        try:
+            if el.get("ok"):
+                used = float(el.get("used", 0) or 0)
+                limit = float(el.get("limit", 0) or 0)
+                rem = max(0.0, limit - used) if el.get("remaining") is None else float(el["remaining"])
+                self._el_line.configure(text=f"ElevenLabs: {int(rem):,} characters remaining")
+                self._el_bar.set(max(0.0, min(1.0, 1.0 - (used / limit if limit else 0.0))))
+                self._el_sub.configure(text=f"{int(used):,} / {int(limit):,} used")
+            else:
+                self._el_line.configure(text=f"Voice credits: {el.get('error', 'free')}")
+                self._el_bar.set(0)
+                self._el_sub.configure(text="")
+            if llm.get("ok"):
+                self._llm_line.configure(text=f"Dispatch AI: {llm.get('remaining')} {llm.get('unit', '')} remaining")
+            else:
+                self._llm_line.configure(
+                    text="Dispatch AI: connected" if _get(self.relay.cfg, ["llm", "api_key"], "") else "Dispatch AI: built-in offline LSPD generator (free)"
+                )
+        except Exception:
+            pass
+
+    def _audio_device_options(self):
+        try:
+            from modules.player import list_output_devices
+            return list_output_devices()
+        except Exception:
+            return [(None, "System default")]
 
     def _monitor_options(self):
         opts = [(0, "Default (primary display)")]
@@ -944,18 +2945,14 @@ class DispatchApp(ctk.CTk):
         try:
             from modules import displays
             mons = displays.list_monitors()
-        except Exception:
-            return
-        if idx > len(mons):
-            return
-        mon = mons[idx - 1]
-        try:
-            self.update_idletasks()
-            w = self.winfo_width() or 1060
-            h = self.winfo_height() or 730
-            x = int(mon["left"]) + max(0, (int(mon["width"]) - w) // 2)
-            y = int(mon["top"]) + max(0, (int(mon["height"]) - h) // 3)
-            self.geometry(f"{w}x{h}+{x}+{y}")
+            if idx <= len(mons):
+                mon = mons[idx - 1]
+                self.update_idletasks()
+                w = self.winfo_width() or 1180
+                h = self.winfo_height() or 760
+                x = int(mon["left"]) + max(0, (int(mon["width"]) - w) // 2)
+                y = int(mon["top"]) + max(0, (int(mon["height"]) - h) // 3)
+                self.geometry(f"{w}x{h}+{x}+{y}")
         except Exception:
             pass
 
@@ -969,32 +2966,48 @@ class DispatchApp(ctk.CTk):
         return text
 
     def _save_settings(self):
-        errors = 0
-        for path, getter in self._getters:
-            try:
-                _set(self.relay.cfg, path, getter())
-            except Exception:
-                errors += 1
+        self._commit_visible_to_staged()
+        self.relay.cfg.clear()
+        self.relay.cfg.update(copy.deepcopy(self._staged_cfg))
         try:
             self.save_config(self.relay.cfg, self.relay.config_path)
             self.relay.apply_config()
         except Exception as exc:
-            self._save_hint.configure(text=f"Save failed: {exc}", text_color=PALETTE["stop"])
+            self._flash_hint(f"Save failed: {exc}", ok=False)
             return
-        msg = "Saved \u2713" if not errors else f"Saved with {errors} skipped"
-        self._save_hint.configure(text=msg, text_color=PALETTE["start"])
-        self.after(2500, lambda: self._save_hint.configure(text=""))
+        new_theme = str(_get(self.relay.cfg, ["ui", "theme"], "dark")).lower()
+        if new_theme in ("dark", "light") and new_theme != self._theme_mode:
+            self._theme_mode = new_theme
+            ctk.set_appearance_mode(new_theme)
+        try:
+            self._quick_div_var.set(self._quick_div_label())
+            self._quick_filter_var.set(self._quick_filter_label())
+        except Exception:
+            pass
+        self._upd_obj = None
+        self._settings_dirty = False
+        self._flash_hint("Saved & applied live \u2713", ok=True)
         self._refresh_target()
         self._apply_open_monitor()
+        self._refresh_readiness_checklist()
+        self._refresh_credits()
 
     def _reload_settings(self):
-        self._render_settings()
-        self._save_hint.configure(text="Reloaded from file", text_color=PALETTE["muted"])
-        self.after(2000, lambda: self._save_hint.configure(text=""))
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._settings_dirty = False
+        self._rebuild_settings_cache()
+        self._flash_hint("Reloaded saved settings", ok=True)
+
+    def _flash_hint(self, msg, ok=True):
+        try:
+            self._save_hint.configure(text=msg, text_color=PALETTE["start"] if ok else PALETTE["stop"])
+            self.after(2800, lambda: self._save_hint.configure(text="") if not self._settings_dirty else None)
+        except Exception:
+            pass
 
     def _record_hotkey(self, var, btn):
         old_txt = btn.cget("text")
-        btn.configure(text="Press a key...", fg_color=PALETTE["speak"])
+        btn.configure(text="Press key...", fg_color=PALETTE["speak"])
 
         def _finish(event):
             key = _normalize_key(getattr(event, "keysym", ""))
@@ -1009,8 +3022,7 @@ class DispatchApp(ctk.CTk):
         handler = self.bind("<Key>", _finish, add="+")
 
     def _presets_dir(self):
-        base = os.path.dirname(os.path.abspath(self.relay.config_path))
-        d = os.path.join(base, "presets")
+        d = os.path.join(os.path.dirname(os.path.abspath(self.relay.config_path)), "presets")
         try:
             os.makedirs(d, exist_ok=True)
         except Exception:
@@ -1019,8 +3031,7 @@ class DispatchApp(ctk.CTk):
 
     def _list_presets(self):
         try:
-            return sorted(f[:-5] for f in os.listdir(self._presets_dir())
-                          if f.endswith(".yaml"))
+            return sorted(f[:-5] for f in os.listdir(self._presets_dir()) if f.endswith(".yaml"))
         except Exception:
             return []
 
@@ -1033,38 +3044,22 @@ class DispatchApp(ctk.CTk):
         except Exception:
             pass
 
-    def _flash_hint(self, msg, ok=True):
-        self._save_hint.configure(text=msg,
-                                  text_color=PALETTE["start"] if ok else PALETTE["stop"])
-        self.after(2600, lambda: self._save_hint.configure(text=""))
-
-    def _gather_into_cfg(self):
-        for path, getter in self._getters:
-            try:
-                _set(self.relay.cfg, path, getter())
-            except Exception:
-                pass
-
     def _save_preset_as(self):
         if yaml is None:
-            self._flash_hint("PyYAML not available", ok=False)
             return
         try:
-            dlg = ctk.CTkInputDialog(text="Name this preset:", title="Save preset")
-            name = dlg.get_input()
+            name = ctk.CTkInputDialog(text="Name this preset:", title="Save preset").get_input()
         except Exception:
             name = None
         if not name:
             return
         name = "".join(c for c in name if c.isalnum() or c in " -_").strip()
         if not name:
-            self._flash_hint("Invalid preset name", ok=False)
             return
-        self._gather_into_cfg()
+        self._commit_visible_to_staged()
         try:
-            with open(os.path.join(self._presets_dir(), name + ".yaml"), "w",
-                      encoding="utf-8") as f:
-                yaml.safe_dump(self.relay.cfg, f, sort_keys=False, allow_unicode=True)
+            with open(os.path.join(self._presets_dir(), name + ".yaml"), "w", encoding="utf-8") as f:
+                yaml.safe_dump(self._staged_cfg, f, sort_keys=False, allow_unicode=True)
         except Exception as exc:
             self._flash_hint(f"Save failed: {exc}", ok=False)
             return
@@ -1074,14 +3069,12 @@ class DispatchApp(ctk.CTk):
 
     def _load_preset(self):
         if yaml is None:
-            self._flash_hint("PyYAML not available", ok=False)
             return
         name = self._preset_var.get()
         if not name or name == "(none)":
             return
         path = os.path.join(self._presets_dir(), name + ".yaml")
         if not os.path.exists(path):
-            self._flash_hint("Preset not found", ok=False)
             return
         try:
             with open(path, encoding="utf-8") as f:
@@ -1091,13 +3084,14 @@ class DispatchApp(ctk.CTk):
             return
         self.relay.cfg.clear()
         self.relay.cfg.update(data)
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._settings_dirty = False
         try:
             self.save_config(self.relay.cfg, self.relay.config_path)
             self.relay.apply_config()
-        except Exception as exc:
-            self._flash_hint(f"Applied with error: {exc}", ok=False)
-        self._render_settings()
-        self._refresh_target()
+        except Exception:
+            pass
+        self._rebuild_settings_cache()
         self._flash_hint(f"Preset '{name}' loaded")
 
     def _delete_preset(self):
@@ -1111,557 +3105,402 @@ class DispatchApp(ctk.CTk):
         self._refresh_preset_menu()
         self._flash_hint(f"Preset '{name}' deleted")
 
-    def _build_preset_bar(self, page):
-        bar = self._card(page)
-        bar.grid(row=1, column=0, sticky="ew", padx=26, pady=(0, 6))
-        bar.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(bar, text="  Presets", font=self.f_bb, text_color=PALETTE["text"],
-                     image=self._icon("save", 16, IC_PRIMARY), compound="left").grid(
-            row=0, column=0, sticky="w", padx=(16, 10), pady=12)
-        self._preset_var = tk.StringVar(value="")
-        self._preset_menu = ctk.CTkOptionMenu(
-            bar, values=self._list_presets() or ["(none)"], variable=self._preset_var,
-            width=200, font=self.f_b, fg_color=PALETTE["card_alt"],
-            button_color=PALETTE["primary"], button_hover_color=PALETTE["primary_hover"],
-            text_color=PALETTE["text"])
-        self._preset_menu.grid(row=0, column=1, sticky="w", pady=12)
-        self._refresh_preset_menu()
-        ctk.CTkButton(bar, text="Load", width=80, height=34, corner_radius=8, font=self.f_bb,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"], command=self._load_preset).grid(
-            row=0, column=2, padx=4, pady=12)
-        ctk.CTkButton(bar, text="Save as...", width=104, height=34, corner_radius=8,
-                      font=self.f_bb, fg_color=PALETTE["primary"],
-                      hover_color=PALETTE["primary_hover"], command=self._save_preset_as).grid(
-            row=0, column=3, padx=4, pady=12)
-        ctk.CTkButton(bar, text="Delete", width=80, height=34, corner_radius=8, font=self.f_bb,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"], command=self._delete_preset).grid(
-            row=0, column=4, padx=(4, 16), pady=12)
+    def _input_status_text(self):
+        try:
+            return self.relay.input_status_text()
+        except Exception:
+            return "Chat input unavailable"
 
-    def _build_theme_toggle(self, parent):
-        self._theme_mode = "dark" if str(ctk.get_appearance_mode()).lower() == "dark" else "light"
-        pill = ctk.CTkFrame(parent, corner_radius=18, fg_color=PALETTE["neutral"],
-                            border_width=1, border_color=PALETTE["border"])
-        self._theme_buttons = {}
-        for i, (key, icon, label) in enumerate(
-                [("light", "sun", "Light"), ("dark", "moon", "Dark")]):
-            b = ctk.CTkButton(pill, text=f"  {label}", width=86, height=32, corner_radius=15,
-                              font=self.f_bb, compound="left",
-                              command=lambda k=key: self._set_theme(k))
-            b.grid(row=0, column=i, padx=4, pady=4)
-            self._theme_buttons[key] = (b, icon)
-        self._style_theme_toggle()
-        return pill
+    def _refresh_target(self):
+        text = self._input_status_text()
+        for attr in ("_target_lbl", "_input_status_lbl"):
+            lbl = getattr(self, attr, None)
+            if lbl is not None:
+                try:
+                    lbl.configure(text=text)
+                except Exception:
+                    pass
 
-    def _style_theme_toggle(self):
-        for key, (btn, icon) in self._theme_buttons.items():
-            active = key == self._theme_mode
-            btn.configure(
-                fg_color=PALETTE["primary"] if active else "transparent",
-                hover_color=PALETTE["primary_hover"] if active else PALETTE["neutral_hover"],
-                text_color="#ffffff" if active else PALETTE["muted"],
-                image=self._icon(icon, 16, IC_WHITE if active else IC_DARK))
+    def _do_start(self):
+        self.relay.start()
+        self.after(250, self._refresh_target)
 
-    def _set_theme(self, mode):
-        if mode not in ("light", "dark"):
-            mode = "light"
-        self._theme_mode = mode
-        ctk.set_appearance_mode(mode)
-        self._style_theme_toggle()
-        _set(self.relay.cfg, ["ui", "theme"], mode)
+    def _do_test(self):
+        threading.Thread(target=self.relay.speak_test, daemon=True).start()
+
+    def _do_detect(self):
+        def _work():
+            try:
+                self.relay.detect_chat_log()
+                self._staged_cfg = copy.deepcopy(self.relay.cfg)
+            except Exception as exc:
+                self.relay._log(f"Detect failed: {exc}")
+            self._safe_after(self._refresh_target)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _do_browse(self):
+        from tkinter import filedialog
+        initial = ""
+        try:
+            cur = self.relay.chat_log_path()
+            initial = os.path.dirname(cur) if cur else ""
+        except Exception:
+            pass
+        path = filedialog.askopenfilename(
+            parent=self, title="Select chat log file", initialdir=initial or None,
+            filetypes=[("Chat logs", "*.txt *.log"), ("RAGE MP storage", ".storage"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            self.relay.set_chat_log_path(path)
+            _set(self._staged_cfg, ["input_source", "path"], path)
+        except Exception as exc:
+            self.relay._log(f"Could not set chat log path: {exc}")
+        self._rebuild_settings_cache()
+        self._refresh_target()
+
+    def _do_browse_file(self, entry, field):
+        from tkinter import filedialog
+        cur = entry.get().strip()
+        path = filedialog.askopenfilename(
+            parent=self, title="Select " + str(field.get("label", "file")).lower(),
+            initialdir=os.path.dirname(cur) if cur else None,
+            filetypes=field.get("filetypes") or [("All files", "*.*")],
+        )
+        if path:
+            entry.delete(0, "end")
+            entry.insert(0, path)
+
+    def _clear_recent(self):
+        try:
+            self.relay.recent.clear()
+        except Exception:
+            pass
+        self._recent_sig = None
+        self._render_recent()
+
+    def _do_clear_chat(self):
+        try:
+            self.relay.clear_chat_log()
+        except Exception:
+            pass
+        self._preview_sig = None
+        self._render_preview(force=True)
+
+    def _mdc_status_text(self):
+        try:
+            return self.relay.mdc_status_text()
+        except Exception:
+            return "Unavailable"
+
+    def _refresh_mdc_label(self):
+        lbl = getattr(self, "_mdc_status_lbl", None)
+        if lbl is not None:
+            try:
+                lbl.configure(text=self._mdc_status_text())
+            except Exception:
+                pass
+
+    def _do_mdc_login(self):
+        lbl = getattr(self, "_mdc_status_lbl", None)
+        if lbl is not None:
+            try:
+                lbl.configure(text="Opening browser — log in, then close the window...")
+            except Exception:
+                pass
+
+        def _worker():
+            try:
+                ok, msg = self.relay.mdc_login()
+            except Exception as e:
+                ok, msg = False, str(e)
+            self._safe_after(lambda: (self._refresh_mdc_label(), self._flash_hint("MDC: " + (msg or ("Logged in" if ok else "Failed")), ok=ok)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _do_mdc_logout(self):
+        try:
+            ok, msg = self.relay.mdc_logout()
+        except Exception as e:
+            ok, msg = False, str(e)
+        self._refresh_mdc_label()
+        self._flash_hint("MDC: " + (msg or ("Logged out" if ok else "Nothing to clear")), ok=ok)
+
+    def _do_mdc_toggle(self):
+        from tkinter import messagebox
+        cfg = self._staged_cfg.setdefault("mdc_lookup", {})
+        turning_on = not bool(cfg.get("enabled"))
+        if turning_on:
+            if not messagebox.askyesno(
+                "Enable MDC lookups — use at your own risk",
+                "USE AT YOUR OWN RISK.\n\nMDC lookups read GTA World's Web MDC using your own "
+                "browser session (read-only). Enable MDC lookups?",
+                icon="warning", parent=self,
+            ):
+                return
+        cfg["enabled"] = turning_on
+        self.relay.cfg.setdefault("mdc_lookup", {})["enabled"] = turning_on
         try:
             self.save_config(self.relay.cfg, self.relay.config_path)
+            self.relay.apply_config()
         except Exception:
             pass
+        self._rebuild_settings_cache()
 
-    def _build_search_bar(self, page):
-        bar = self._card(page)
-        bar.grid(row=2, column=0, sticky="ew", padx=26, pady=(0, 6))
-        bar.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(bar, text="", image=self._icon("search", 16, IC_PRIMARY)).grid(
-            row=0, column=0, padx=(16, 6), pady=10)
-        self._search_var = tk.StringVar(value="")
-        ent = ctk.CTkEntry(bar, textvariable=self._search_var, height=34, corner_radius=10,
-                           font=self.f_b, fg_color=PALETTE["card_alt"],
-                           border_color=PALETTE["border"], text_color=PALETTE["text"],
-                           placeholder_text="Search settings...")
-        ent.grid(row=0, column=1, sticky="ew", padx=6, pady=10)
-        self._search_var.trace_add("write", lambda *a: self._search_changed())
-        ctk.CTkButton(bar, text="Expand all", width=98, height=34, corner_radius=8,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=lambda: self._set_all_sections(True)).grid(
-            row=0, column=2, padx=4, pady=10)
-        ctk.CTkButton(bar, text="Collapse all", width=108, height=34, corner_radius=8,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=lambda: self._set_all_sections(False)).grid(
-            row=0, column=3, padx=4, pady=10)
-        ctk.CTkButton(bar, text="Clear", width=76, height=34, corner_radius=8, font=self.f_bb,
-                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=lambda: self._search_var.set("")).grid(
-            row=0, column=4, padx=(4, 16), pady=10)
+    def _collect_diagnostics(self) -> str:
+        if not self._bug_include_diag.get():
+            return ""
+        lines = [
+            f"Version: v{APP_VERSION} | OS: {platform.platform()} | Python: {platform.python_version()}",
+            f"Voice: {_get(self.relay.cfg, ['tts', 'provider'], '?')} | Running: {self.relay.is_running()}",
+            f"Division: {divisions.manager().active_label() if divisions is not None else 'n/a'}",
+            "--- Recent Log ---",
+        ] + list(self._log_lines)[-40:]
+        return "\n".join(lines)
 
-    @staticmethod
-    def _section_matches(title, fields, query):
-        if query in title.lower():
-            return True
-        for f in fields:
-            if query in str(f.get("label", "")).lower():
-                return True
-            if query in str(f.get("hint", "")).lower():
-                return True
-        return False
+    def _send_bug(self):
+        msg = self._bug_entry.get("1.0", "end").strip()
+        contact = self._bug_contact.get().strip()
+        cat = self._bug_cat.get()
+        sev = self._bug_sev.get()
+        diag = self._collect_diagnostics()
+        self._bug_status.configure(text="Submitting validated report...", text_color=PALETTE["cyan"])
 
-    def _build_credits_card(self, page, grid_row):
-        card = self._card(page)
-        card.grid(row=grid_row, column=0, sticky="ew", padx=26, pady=8)
-        card.grid_columnconfigure(0, weight=1)
-        head = ctk.CTkFrame(card, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 2))
-        head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(head, text="  API credits", font=self.f_h, text_color=PALETTE["text"],
-                     image=self._icon("chip", 18, IC_PRIMARY), compound="left").grid(
-            row=0, column=0, sticky="w")
-        ctk.CTkButton(head, text="  Refresh", width=104, height=32, corner_radius=8,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      image=self._icon("reload", 15, IC_DARK), compound="left",
-                      command=self._refresh_credits).grid(row=0, column=1, sticky="e")
-        self._el_line = ctk.CTkLabel(card, text="ElevenLabs: checking...", font=self.f_bb,
-                                     text_color=PALETTE["text"], anchor="w")
-        self._el_line.grid(row=1, column=0, sticky="w", padx=22, pady=(6, 2))
-        self._el_bar = ctk.CTkProgressBar(card, height=10, corner_radius=6,
-                                          progress_color=PALETTE["primary"])
-        self._el_bar.set(0)
-        self._el_bar.grid(row=2, column=0, sticky="ew", padx=22, pady=(0, 4))
-        self._el_sub = ctk.CTkLabel(card, text="", font=self.f_s, text_color=PALETTE["muted"],
-                                    anchor="w")
-        self._el_sub.grid(row=3, column=0, sticky="w", padx=22, pady=(0, 6))
-        self._llm_line = ctk.CTkLabel(card, text="Dispatch AI: checking...", font=self.f_bb,
-                                      text_color=PALETTE["text"], anchor="w")
-        self._llm_line.grid(row=4, column=0, sticky="w", padx=22, pady=(2, 16))
-        self.after(1200, self._refresh_credits)
+        def _work():
+            ok, info = self.relay.report_bug(msg, contact=contact, category=cat, severity=sev, diagnostics=diag)
+            def _done():
+                self._bug_status.configure(text=info, text_color=PALETTE["start"] if ok else PALETTE["stop"])
+                if ok:
+                    self._bug_entry.delete("1.0", "end")
+            self._safe_after(_done)
 
-    def _refresh_credits(self):
-        try:
-            self._el_line.configure(text="ElevenLabs: checking...")
-            self._llm_line.configure(text="Dispatch AI: checking...")
-        except Exception:
-            return
-        threading.Thread(target=self._credits_worker, daemon=True).start()
+        threading.Thread(target=_work, daemon=True).start()
 
-    def _credits_worker(self):
-        cfg = self.relay.cfg
-        el = {"ok": False, "error": "unavailable"}
-        llm = {"ok": False, "error": "offline generator"}
-        if usage is not None:
-            try:
-                provider = str(_get(cfg, ["tts", "provider"], "")).lower()
-                if provider == "elevenlabs":
-                    el = usage.elevenlabs_credits(_get(cfg, ["tts", "elevenlabs", "api_key"], "") or "")
-                else:
-                    el = {"ok": False, "error": "ElevenLabs not selected"}
-            except Exception as exc:
-                el = {"ok": False, "error": str(exc)}
-            try:
-                if _get(cfg, ["llm", "enabled"], False) and _get(cfg, ["llm", "api_key"], ""):
-                    llm = usage.openai_credits(
-                        _get(cfg, ["llm", "base_url"], "") or "",
-                        _get(cfg, ["llm", "api_key"], "") or "")
-            except Exception as exc:
-                llm = {"ok": False, "error": str(exc)}
-        self.after(0, lambda: self._apply_credits(el, llm))
-
-    def _apply_credits(self, el, llm):
-        try:
-            if el.get("ok"):
-                used = float(el.get("used", 0) or 0)
-                limit = float(el.get("limit", 0) or 0)
-                remaining = el.get("remaining")
-                if remaining is None:
-                    remaining = max(0.0, limit - used)
-                frac = (used / limit) if limit else 0.0
-                self._el_line.configure(text=f"ElevenLabs: {int(remaining):,} characters left")
-                self._el_bar.set(max(0.0, min(1.0, 1.0 - frac)))
-                tier = el.get("tier")
-                self._el_sub.configure(
-                    text=f"{int(used):,} / {int(limit):,} used"
-                         + (f"   -   {tier} plan" if tier else ""))
-            else:
-                self._el_line.configure(text=f"ElevenLabs: {el.get('error', 'unavailable')}")
-                self._el_bar.set(0)
-                self._el_sub.configure(text="")
-            if llm.get("ok"):
-                rem = llm.get("remaining")
-                unit = llm.get("unit", "")
-                self._llm_line.configure(text=f"Dispatch AI: {rem} {unit} remaining")
-            else:
-                self._llm_line.configure(
-                    text=f"Dispatch AI: connected ({llm.get('error', 'unavailable')})"
-                    if _get(self.relay.cfg, ["llm", "api_key"], "") else
-                    "Dispatch AI: offline generator (no API key)")
-        except Exception:
-            pass
-
-    def _build_tutorial(self):
-        page = ctk.CTkScrollableFrame(self._container, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(page, text="Tutorial", font=self.f_title,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w",
-                                                       padx=26, pady=(22, 4))
-        ctk.CTkLabel(page, text="How to use 911 Dispatch Relay, step by step.",
-                     font=self.f_b, text_color=PALETTE["muted"]).grid(
-            row=1, column=0, sticky="w", padx=26, pady=(0, 8))
-        steps = [
-            ("target", "1. Install and open the app",
-             "Run the installer, then launch 911 Dispatch Relay. Your settings live under "
-             r"%APPDATA%\911 Dispatch Relay, so they survive every update. Nothing is "
-             "installed into GTA V and no game files are touched."),
-            ("target", "2. Point it at your chat log",
-             "Nothing to set up. FiveM does not save the chat anywhere, so the app reads it "
-             "straight out of the running game over FiveM's own local debug port - read-only, "
-             "localhost only - and keeps a copy at "
-             r"%APPDATA%\911 Dispatch Relay\live-session.txt. Start FiveM, then press Start "
-             "here. If live capture ever stops working, run the GTA World Chat Log Assistant "
-             "and press Detect file, and the app reads its log instead. RAGE MP .storage files "
-             "still work too."),
-            ("mic", "3. Pick a voice provider",
-             "Settings > Voice (TTS). Provider 'edge' is free, needs no key and sounds good, so "
-             "start there and press Test Voice on the Dashboard. Move to ElevenLabs only if you "
-             "want the best quality. Leave Normalize audio ON - that is what keeps every "
-             "call-out at the same volume and pitch instead of drifting high or fast."),
-            ("mic", "4. ElevenLabs key and permissions (optional)",
-             "Open elevenlabs.io, log in, then your avatar > API Keys > Create API Key. The key "
-             "MUST have the 'Text to Speech' permission ticked or the app gets a 401 and stays "
-             "silent. Paste it into Settings > Voice (TTS) > API key. For the voice, open "
-             "Voices, pick one, use its ... menu > Copy voice ID, and paste that into Voice ID. "
-             "Free accounts have a monthly character limit; if you run out the log shows a 429."),
-            ("chip", "5. Turn on Dispatch AI (optional)",
-             "Settings > Dispatch AI rewrites raw 911 text into real LAPD radio phrasing. Leave "
-             "the API key blank and the built-in offline generator does it for free. For sharper "
-             "wording, get a key from platform.openai.com (paid, model gpt-4o) or "
-             "console.groq.com (free tier, model llama-3.3-70b-versatile). Check the Base URL "
-             "ends in /v1. Keep 'Emergency only' ON to spend tokens on priority calls only."),
-            ("shield", "6. Add your call signs (important)",
-             "Settings > Your call signs is what makes the app answer YOUR unit and nobody "
-             "else's. One per line. Every spelling of the same unit is accepted and treated as "
-             "identical: 1-Adam-12, 1A12, 1 Adam 12, 25 Tom 15, 2 Adam 55. Canine units work "
-             "too - K9-1, K9 1, K9 one, Canine 1 - as do supervisor signs like R30K9. If you "
-             "leave this empty, every feature set to 'own' answers nothing at all. That is "
-             "deliberate, so it can never read other players' traffic by accident."),
-            ("flag", "7. Choose what gets flagged",
-             "Settings > Flagging decides what gets read out: 911 chat lines, MDC and 911 call "
-             "cards, and unit radio traffic. Each unit feature - code six, code seven, CAD "
-             "updates, clearing, MDC lookups - has its own 'applies to' setting. 'Own' answers "
-             "only your call signs; 'All' answers every unit on the channel. If the app is "
-             "reading other people's traffic, that setting is on 'All'."),
-            ("flag", "8. Code six, backup and additional",
-             "Going code six marks you out for investigation, and the app also listens to the "
-             "rest of that transmission. Asking for BACKUP - or help, assistance, a cover unit - "
-             "is an emergency and goes out Code 3. Asking for an ADDITIONAL unit, a supervisor "
-             "or an air unit is routine and goes out Code 2. If you volunteer an emergency "
-             "mid-sentence, such as 'code six on Adam's Apple, I have got a body on the "
-             "ground', it is escalated to Code 3 for you."),
-            ("flag", "9. Alerts and priorities",
-             "Settings > Alert plays a tone before the voice. Set 'applies to' to Priorities "
-             "only and the tone fires on Code 3 traffic exclusively - shots fired, backup "
-             "requests, panic buttons - and stays quiet for routine Code 2 calls and landline "
-             "reports."),
-            ("chip", "10. Street names and reporting districts",
-             "The app knows the GTA V street, district and landmark list, so a caller typing "
-             "'Little Soeul' is still read as Little Seoul. Every call-out also carries a "
-             "four digit reporting district, spoken the way LAPD says it: 'R D, oh two seventy "
-             "two'. The address itself is deliberately said twice, which is real LAPD practice "
-             "for a noisy radio. All three can be turned off in Settings."),
-            ("play", "11. Go live",
-             "Press Start on the Dashboard. The dot turns green for Listening and amber while "
-             "Speaking. Recent calls and the activity log fill in as traffic arrives, and Stop "
-             "pauses everything. If nothing appears, confirm FiveM is running and that you are "
-             "on a channel the app is set to read."),
-            ("save", "12. Presets and updates",
-             "The Presets bar in Settings saves and reloads whole configurations, which is handy "
-             "for different servers or characters. To update, press Check for updates on the "
-             "Dashboard: it installs the newest published release even when the version number "
-             "has not changed, so a rebuilt v1.6.0 still applies. The app closes and reopens on "
-             "its own when it finishes."),
-        ]
-        for i, (icon, title, body) in enumerate(steps):
-            card = self._card(page)
-            card.grid(row=2 + i, column=0, sticky="ew", padx=26, pady=6)
-            card.grid_columnconfigure(0, weight=1)
-            ctk.CTkLabel(card, text=f"  {title}", font=self.f_h, text_color=PALETTE["text"],
-                         image=self._icon(icon, 18, IC_PRIMARY), compound="left").grid(
-                row=0, column=0, sticky="w", padx=20, pady=(14, 2))
-            ctk.CTkLabel(card, text=body, font=self.f_b, text_color=PALETTE["muted"],
-                         anchor="w", justify="left", wraplength=640).grid(
-                row=1, column=0, sticky="w", padx=20, pady=(0, 16))
-        tip = ctk.CTkFrame(page, corner_radius=14, fg_color=PALETTE["card_alt"],
-                           border_width=1, border_color=PALETTE["border"])
-        tip.grid(row=2 + len(steps), column=0, sticky="ew", padx=26, pady=(8, 20))
-        tip.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(tip, text="  It only reads the chat log file your own game client writes, "
-                     "and only ever reads it. It never touches game memory or the network, "
-                     "never writes to the file, and never sends anything in-game.",
-                     font=self.f_b, text_color=PALETTE["text"], anchor="w",
-                     justify="left", wraplength=620,
-                     image=self._icon("info", 18, IC_PRIMARY), compound="left").grid(
-            row=0, column=0, sticky="w", padx=20, pady=16)
-        return page
-
-    def _build_about(self):
-        page = ctk.CTkFrame(self._container, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(page, text="About", font=self.f_title,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w", padx=26, pady=(22, 8))
-        card = self._card(page)
-        card.grid(row=1, column=0, sticky="ew", padx=26, pady=8)
-        card.grid_columnconfigure(0, weight=1)
-        text = (
-            "911 Dispatch Relay is a personal, local tool for GTA World roleplay.\n\n"
-            "It reads the FiveM chat log written by the GTA World Chat Log Assistant\n"
-            "(current-session.txt), detects 911 chat lines and 911 / 311 call cards, rewrites\n"
-            "them into a realistic LAPD radio call-out using the San Andreas Penal Code,\n"
-            "adds a radio effect, and plays the audio through your own speakers only.\n\n"
-            "It can optionally track where your unit is from your own radio traffic and,\n"
-            "when a call is in your area, address your unit directly using the police\n"
-            "phonetic alphabet.\n\n"
-            "It reads that one file READ-ONLY. It does NOT read game memory, does NOT\n"
-            "touch the network or the game process, and does NOT perform any in-game\n"
-            "actions or broadcasting."
+    def _open_github_issue(self):
+        msg = self._bug_entry.get("1.0", "end").strip()
+        contact = self._bug_contact.get().strip()
+        cat = self._bug_cat.get()
+        sev = self._bug_sev.get()
+        diag = self._collect_diagnostics()
+        url = self.relay.reporter.github_issue_url(
+            msg, category=cat, severity=sev, contact=contact, diagnostics=diag
         )
-        ctk.CTkLabel(card, text=text, font=self.f_b, justify="left", anchor="w",
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w", padx=22, pady=20)
-        upd = self._card(page)
-        upd.grid(row=2, column=0, sticky="ew", padx=26, pady=8)
-        upd.grid_columnconfigure(2, weight=1)
-        ctk.CTkLabel(upd, text="  Version", font=self.f_h, text_color=PALETTE["text"],
-                     image=self._icon("info", 18, IC_PRIMARY), compound="left").grid(
-            row=0, column=0, columnspan=3, sticky="w", padx=22, pady=(18, 2))
-        ctk.CTkLabel(upd, text=f"You are running version {APP_VERSION}.", font=self.f_bb,
-                     text_color=PALETTE["text"]).grid(row=1, column=0, columnspan=3,
-                                                      sticky="w", padx=22)
-        self._upd_status = ctk.CTkLabel(upd, text="", font=self.f_s, justify="left",
-                                        anchor="w", text_color=PALETTE["muted"])
-        self._upd_status.grid(row=2, column=0, columnspan=3, sticky="w", padx=22, pady=(3, 0))
-        self._upd_bar = ctk.CTkProgressBar(upd, height=10, corner_radius=6,
-                                           progress_color=PALETTE["primary"])
-        self._upd_bar.set(0)
-        self._upd_bar.grid(row=3, column=0, columnspan=3, sticky="ew", padx=22, pady=(8, 0))
-        self._upd_bar.grid_remove()
-        self._upd_btn = ctk.CTkButton(upd, text="  Check for updates", height=38, width=180,
-                                      corner_radius=10, font=self.f_bb,
-                                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                                      hover_color=PALETTE["neutral_hover"],
-                                      image=self._icon("reload", 16, IC_DARK), compound="left",
-                                      command=self._check_updates)
-        self._upd_btn.grid(row=4, column=0, sticky="w", padx=(22, 8), pady=(14, 18))
-        self._upd_install = ctk.CTkButton(upd, text="  Update and restart", height=38, width=210,
-                                          corner_radius=10, font=self.f_bb,
-                                          fg_color=PALETTE["primary"], text_color="#ffffff",
-                                          hover_color=PALETTE["primary_hover"],
-                                          image=self._icon("save", 16, IC_WHITE), compound="left",
-                                          command=self._do_install_update)
-        self._upd_install.grid(row=4, column=1, sticky="w", pady=(14, 18))
-        self._upd_install.grid_remove()
+        webbrowser.open(url)
+        self._bug_status.configure(
+            text="Opened pre-filled GitHub Issue in your browser (all secrets redacted).",
+            text_color=PALETTE["start"],
+        )
 
-        support = self._card(page)
-        support.grid(row=3, column=0, sticky="ew", padx=26, pady=8)
-        support.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(support, text="  Found a bug?", font=self.f_h, text_color=PALETTE["text"],
-                     image=self._icon("info", 18, IC_PRIMARY), compound="left").grid(
-            row=0, column=0, sticky="w", padx=22, pady=(18, 2))
-        ctk.CTkLabel(support, text="DM me on Discord:  _coopik_", font=self.f_bb,
-                     text_color=PALETTE["primary"]).grid(row=1, column=0, sticky="w", padx=22, pady=(0, 4))
-        ctk.CTkLabel(support, text="Please include what you were doing and a screenshot if you can.",
-                     font=self.f_s, text_color=PALETTE["muted"]).grid(row=2, column=0, sticky="w", padx=22, pady=(0, 18))
+    def _bug_report_text(self):
+        from modules.reporter import redact
+        msg = redact(self._bug_entry.get("1.0", "end").strip())
+        contact = redact(self._bug_contact.get().strip())
+        head = [
+            f"911 Dispatch Relay v{APP_VERSION} — {self._bug_cat.get()} ({self._bug_sev.get()})",
+            f"When: {datetime.now().isoformat(timespec='seconds')}",
+            f"OS: {platform.platform()}  Python: {platform.python_version()}",
+            f"Contact: {contact or '(none given)'}",
+            "",
+            "Description:",
+            msg or "(nothing written)",
+        ]
+        diag = self._collect_diagnostics()
+        if diag:
+            head.extend(["", "Diagnostics (Redacted):", redact(diag)])
+        return "\n".join(head)
 
-        ctk.CTkLabel(page, text=f"911 Dispatch Relay  v{APP_VERSION}    (c) 2026 COOPIK - All rights reserved.", font=self.f_bb,
-                     text_color=PALETTE["text"]).grid(row=4, column=0, sticky="w", padx=30, pady=(8, 2))
-        ctk.CTkLabel(page, text="Audio stays on your machine - nothing is sent in-game.",
-                     font=self.f_s, text_color=PALETTE["muted"]).grid(row=5, column=0, sticky="w",
-                                                                      padx=30, pady=(0, 12))
+    def _save_bug_report(self):
         try:
-            if (_get(self.relay.cfg, ["updates", "enabled"], True)
-                    and _get(self.relay.cfg, ["updates", "check_on_start"], True)
-                    and not getattr(self, "_upd_started", False)):
-                self._upd_started = True
-                self.after(2500, lambda: self._check_updates(manual=False, popup=True))
-        except Exception:
-            pass
-        return page
-
-    def _updater(self):
-        obj = getattr(self, "_upd_obj", None)
-        if obj is None:
-            try:
-                from modules.updater import Updater
-
-                obj = Updater(self.relay.cfg, APP_VERSION)
-            except Exception:
-                obj = False
-            self._upd_obj = obj
-        return obj or None
-
-    def _upd_say(self, text, tone="muted"):
-        try:
-            self._upd_status.configure(text=text, text_color=PALETTE.get(tone, PALETTE["muted"]))
-        except Exception:
-            pass
-
-    def _check_updates(self, manual=True, popup=False):
-        up = self._updater()
-        if up is None or not up.configured():
-            self._upd_say("Update checks are not available on this build.")
-            return
-        if getattr(self, "_upd_busy", False):
-            return
-        self._upd_busy = True
-        try:
-            self._upd_btn.configure(state="disabled", text="  Checking...")
-        except Exception:
-            pass
-        self._upd_say("Checking for updates...")
-        threading.Thread(target=self._upd_check_worker, args=(up, manual, popup),
-                         daemon=True).start()
-
-    def _upd_check_worker(self, up, manual, popup=False):
-        try:
-            # A manual check forces the offer even when the published version
-            # matches, so a rebuilt release under the same tag still installs.
-            found, info, msg = up.check(force=bool(manual))
+            base = app_paths.user_data_dir() if app_paths is not None else os.path.expanduser("~")
+            folder = os.path.join(base, "bug_reports")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "bug-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".txt")
+            with io.open(path, "w", encoding="utf-8") as fh:
+                fh.write(self._bug_report_text())
+            self._bug_status.configure(text=f"Saved redacted report to {path}", text_color=PALETTE["start"])
         except Exception as exc:
-            found, info, msg = False, None, "Update check failed: %s" % exc
-        self.after(0, lambda: self._upd_apply_check(found, info, msg, manual, popup))
+            self._bug_status.configure(text=f"Could not save: {exc}", text_color=PALETTE["stop"])
 
-    def _upd_apply_check(self, found, info, msg, manual, popup=False):
-        self._upd_busy = False
+    def _copy_bug_report(self):
         try:
-            self._upd_btn.configure(state="normal", text="  Check for updates")
+            self.clipboard_clear()
+            self.clipboard_append(self._bug_report_text())
+            self._bug_status.configure(text="Redacted report copied to clipboard.", text_color=PALETTE["start"])
+        except Exception as exc:
+            self._bug_status.configure(text=f"Could not copy: {exc}", text_color=PALETTE["stop"])
+
+    def _clear_debug(self):
+        self._log_lines.clear()
+        self._log_rendered_count = 0
+        self._log_version += 1
+        self._render_debug(force=True)
+
+    def _copy_debug(self):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(self._log_lines))
         except Exception:
             pass
-        self._upd_found = info if found else None
-        if found and info:
-            note = [ln for ln in (info.notes or "").strip().splitlines() if ln.strip()]
-            head = note[0][:90] if note else ""
-            self._upd_say(msg + (("  " + head) if head else ""), "primary")
-            try:
-                self._upd_install.configure(text="  Update to %s and restart" % info.version)
-                self._upd_install.grid()
-            except Exception:
-                pass
-            if popup:
-                try:
-                    self._show_update_popup(info)
-                except Exception as exc:
-                    self._log_lines.append("Update window could not open: %s" % exc)
-        else:
-            try:
-                self._upd_install.grid_remove()
-            except Exception:
-                pass
-            if manual or "up to date" not in msg.lower():
-                self._upd_say(msg)
 
-    def _show_update_popup(self, info):
-        if info is None:
+    def _render_debug(self, force: bool = False):
+        box = getattr(self, "_debug_box", None)
+        if box is None:
             return
-        old = getattr(self, "_upd_popup", None)
-        if old is not None:
-            try:
-                if old.winfo_exists():
-                    old.lift()
-                    return
-            except Exception:
-                pass
-        win = ctk.CTkToplevel(self)
-        self._upd_popup = win
-        card = PALETTE.get("card", PALETTE["page"])
-        win.title("Update available")
-        win.geometry("580x440")
-        win.minsize(480, 360)
-        win.configure(fg_color=PALETTE["page"])
-        win.grid_columnconfigure(0, weight=1)
-        win.grid_rowconfigure(3, weight=1)
+        debug_on = bool(_get(self.relay.cfg, ["ui", "debug"], False))
+        sig = (self._log_version, debug_on)
+        if not force and sig == self._last_debug_sig:
+            return
+        self._last_debug_sig = sig
+        lines = list(self._log_lines)
+        if not debug_on:
+            lines = [
+                ln for ln in lines
+                if any(h in ln.lower() for h in ("error", "failed", "exception", "traceback", "warn", "could not", "unavailable"))
+            ]
+        text = "\n".join(lines) if lines else ("Waiting for activity..." if debug_on else "No errors or warnings logged.")
         try:
-            win.transient(self)
-        except Exception:
-            pass
-        ctk.CTkLabel(win, text="Version %s is available" % info.version,
-                     font=self.f_title, text_color=PALETTE["text"]).grid(
-            row=0, column=0, sticky="w", padx=24, pady=(22, 2))
-        ctk.CTkLabel(win, text="You are running v%s." % APP_VERSION, font=self.f_s,
-                     text_color=PALETTE["muted"]).grid(
-            row=1, column=0, sticky="w", padx=24, pady=(0, 12))
-        ctk.CTkLabel(win, text="What's new", font=self.f_bb,
-                     text_color=PALETTE["text"]).grid(
-            row=2, column=0, sticky="w", padx=24, pady=(0, 4))
-        notes = (info.notes or "").strip() or "No release notes were published."
-        box = ctk.CTkTextbox(win, font=self.f_b, wrap="word", corner_radius=10,
-                             fg_color=card, text_color=PALETTE["text"])
-        box.grid(row=3, column=0, sticky="nsew", padx=24)
-        try:
-            box.insert("1.0", notes)
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("end", text)
+            box.see("end")
             box.configure(state="disabled")
         except Exception:
             pass
-        row = ctk.CTkFrame(win, fg_color="transparent")
-        row.grid(row=4, column=0, sticky="ew", padx=24, pady=(14, 20))
 
-        def _close():
+
+    def _updater(self):
+        try:
+            from modules.updater import Updater
+            return Updater(self.relay.cfg, APP_VERSION)
+        except Exception:
+            return None
+
+    def _upd_say(self, text: str, tone: str = "muted"):
+        col = PALETTE.get(tone, PALETTE["muted"])
+        for attr in ("_upd_status", "_home_upd_status"):
+            lbl = getattr(self, attr, None)
+            if lbl is not None:
+                try:
+                    lbl.configure(text=text, text_color=col)
+                except Exception:
+                    pass
+
+    def _check_updates(self, manual: bool = True, popup: bool = False):
+        up = self._updater()
+        if up is None or not up.configured():
+            self._upd_say("Update checks are disabled in Settings.", "muted")
+            return
+        if self._upd_busy:
+            return
+        self._upd_busy = True
+        for attr in ("_upd_btn", "_home_upd_btn"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                try:
+                    btn.configure(state="disabled", text="  Checking...")
+                except Exception:
+                    pass
+        self._upd_say("Checking GitHub for updates...", "cyan")
+        threading.Thread(target=self._upd_check_worker, args=(up, manual, popup), daemon=True).start()
+
+    def _upd_check_worker(self, up, manual: bool, popup: bool = False):
+        try:
+            found, info, msg = up.check(force=bool(manual))
+        except Exception as exc:
+            found, info, msg = False, None, f"Update check failed: {exc}"
+        self._safe_after(lambda: self._upd_apply_check(found, info, msg, manual, popup))
+
+    def _upd_apply_check(self, found, info, msg, manual, popup=False):
+        self._upd_busy = False
+        for attr in ("_upd_btn", "_home_upd_btn"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                try:
+                    btn.configure(state="normal", text="  Check for Updates")
+                except Exception:
+                    pass
+        self._upd_found = info if found else None
+        if found and info:
+            self._upd_say(msg, "cyan")
             try:
-                win.grab_release()
+                self._upd_install.configure(text=f"  Update to {info.version}")
+                self._upd_install.grid()
+                self._home_upd_install.configure(text=f"Install {info.version}")
+                self._home_upd_install.pack(side="left", padx=(8, 0))
             except Exception:
                 pass
+            if popup:
+                self._show_update_popup(info)
+        else:
+            try:
+                self._upd_install.grid_remove()
+                self._home_upd_install.pack_forget()
+            except Exception:
+                pass
+            tone = "ok" if "up to date" in msg.lower() else "warn"
+            self._upd_say(msg, tone)
+
+    def _show_update_popup(self, info):
+        if getattr(self, "_upd_popup", None) is not None:
+            return
+        win = ctk.CTkToplevel(self)
+        self._upd_popup = win
+        win.title(f"Update available — {info.version}")
+        win.geometry("500x360")
+        win.configure(fg_color=PALETTE["page"])
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(2, weight=1)
+        ctk.CTkLabel(win, text=f"Version {info.version} is available", font=self.f_title, text_color=PALETTE["text"]).grid(
+            row=0, column=0, sticky="w", padx=22, pady=(20, 2)
+        )
+        ctk.CTkLabel(win, text=f"Currently running v{APP_VERSION}", font=self.f_s, text_color=PALETTE["muted"]).grid(
+            row=1, column=0, sticky="w", padx=22, pady=(0, 10)
+        )
+        box = ctk.CTkTextbox(win, font=self.f_b, wrap="word", corner_radius=9, fg_color=PALETTE["card"], text_color=PALETTE["text"])
+        box.grid(row=2, column=0, sticky="nsew", padx=22)
+        box.insert("1.0", (info.notes or "").strip() or "No release notes provided.")
+        box.configure(state="disabled")
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.grid(row=3, column=0, sticky="ew", padx=22, pady=16)
+
+        def _close():
             try:
                 win.destroy()
             except Exception:
                 pass
             self._upd_popup = None
 
-        def _update_now():
+        def _go():
             self._upd_found = info
             _close()
-            try:
-                self._show("about")
-            except Exception:
-                pass
+            self._show("about")
             self._do_install_update()
 
-        ctk.CTkButton(row, text="  Update and restart", height=38, width=210,
-                      corner_radius=10, font=self.f_bb, fg_color=PALETTE["primary"],
-                      text_color="#ffffff", hover_color=PALETTE["primary_hover"],
-                      command=_update_now).pack(side="left")
-        ctk.CTkButton(row, text="Later", height=38, width=110, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"],
-                      text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"],
-                      command=_close).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(row, text="Update & Restart", width=156, height=34, corner_radius=8, font=self.f_bb,
+                      fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"], text_color="#ffffff", command=_go).pack(side="left")
+        ctk.CTkButton(row, text="Later", width=90, height=34, corner_radius=8, font=self.f_bb,
+                      fg_color=PALETTE["neutral"], text_color=PALETTE["text"], hover_color=PALETTE["neutral_hover"], command=_close).pack(side="left", padx=(8, 0))
         win.protocol("WM_DELETE_WINDOW", _close)
-        # CTkToplevel needs a beat before it can take the grab, or the window
-        # opens behind the main one on Windows.
-        try:
-            win.after(220, win.lift)
-            win.after(260, win.focus_force)
-            win.after(300, win.grab_set)
-        except Exception:
-            pass
-        return win
+        win.after(200, win.lift)
 
     def _do_install_update(self):
         from tkinter import messagebox
-
-        info = getattr(self, "_upd_found", None)
+        info = self._upd_found
         up = self._updater()
         if not (info and up):
             return
-        if not messagebox.askyesno(
-                "Update to %s" % info.version,
-                "Download version %s and install it now?\n\nThe app will close, update "
-                "itself and reopen. Your settings are kept." % info.version):
+        if not info.url:
+            if info.page_url:
+                webbrowser.open(info.page_url)
             return
-        if getattr(self, "_upd_busy", False):
+        if not messagebox.askyesno(
+            f"Update to {info.version}",
+            f"Download and install version {info.version}?\nYour settings will be preserved.",
+        ):
+            return
+        if self._upd_busy:
             return
         self._upd_busy = True
         try:
@@ -1671,23 +3510,20 @@ class DispatchApp(ctk.CTk):
             self._upd_bar.grid()
         except Exception:
             pass
-        self._upd_say("Downloading version %s..." % info.version)
+        self._upd_say(f"Downloading {info.version}...", "cyan")
         threading.Thread(target=self._upd_download_worker, args=(up, info), daemon=True).start()
 
     def _upd_download_worker(self, up, info):
-        def progress(frac):
-            self.after(0, lambda: self._upd_progress(frac))
-
         try:
-            ok, result = up.download(info, progress=progress)
+            ok, result = up.download(info, progress=lambda f: self._safe_after(lambda: self._upd_progress(f)))
         except Exception as exc:
-            ok, result = False, "Download failed: %s" % exc
-        self.after(0, lambda: self._upd_downloaded(up, ok, result))
+            ok, result = False, f"Download failed: {exc}"
+        self._safe_after(lambda: self._upd_downloaded(up, ok, result))
 
     def _upd_progress(self, frac):
         try:
             self._upd_bar.set(max(0.0, min(1.0, float(frac))))
-            self._upd_say("Downloading... %d%%" % int(frac * 100))
+            self._upd_say(f"Downloading update... {int(frac * 100)}%", "cyan")
         except Exception:
             pass
 
@@ -1705,218 +3541,32 @@ class DispatchApp(ctk.CTk):
                 pass
             self._upd_say(str(result), "stop")
             return
-        self._upd_say("Installing - the app will close and reopen...", "primary")
+        self._upd_say("Installing update — restarting...", "cyan")
         started, msg = up.install(result)
         if not started:
-            self._upd_say(msg, "stop")
+            self._upd_say(msg, "warn")
             return
         self.after(400, self._upd_quit)
 
     def _upd_quit(self):
+        self._closing = True
         try:
-            self._preview_on = False
+            if hasattr(self, "_hero_banner"):
+                self._hero_banner.shutdown()
             self._stop_tray()
-        except Exception:
-            pass
-        try:
             self.relay.shutdown()
-        except Exception:
-            pass
-        try:
             self.destroy()
         except Exception:
             pass
         os._exit(0)
 
-    def _on_theme(self, _value=None):
-        mode = (self._theme_var.get() or "Light").lower()
-        if mode not in ("light", "dark"):
-            mode = "light"
-        ctk.set_appearance_mode(mode)
-        _set(self.relay.cfg, ["ui", "theme"], mode)
-        try:
-            self.save_config(self.relay.cfg, self.relay.config_path)
-        except Exception:
-            pass
-
-    def _input_status_text(self):
-        try:
-            return self.relay.input_status_text()
-        except Exception:
-            return "Chat log: unavailable"
-
-    def _refresh_target(self):
-        text = self._input_status_text()
-        try:
-            self._target_lbl.configure(text=text)
-        except Exception:
-            pass
-        lbl = getattr(self, "_input_status_lbl", None)
-        if lbl is not None:
-            try:
-                lbl.configure(text=text)
-            except Exception:
-                pass
-
-    def _do_detect(self):
-        def _work():
-            try:
-                self.relay.detect_chat_log()
-            except Exception as exc:
-                self.relay._log(f"Detect failed: {exc}")
-            try:
-                self.after(0, self._refresh_target)
-            except Exception:
-                pass
-
-        threading.Thread(target=_work, daemon=True).start()
-
-    def _do_browse(self):
-        from tkinter import filedialog
-
-        initial = ""
-        try:
-            cur = self.relay.chat_log_path()
-            initial = os.path.dirname(cur) if cur else ""
-        except Exception:
-            initial = ""
-        path = filedialog.askopenfilename(
-            parent=self,
-            title="Select your chat log file (FiveM current-session.txt or RAGE MP .storage)",
-            initialdir=initial or None,
-            filetypes=[("Chat logs", "*.txt *.log"), ("RAGE MP storage", ".storage"),
-                       ("All files", "*.*")],
-        )
-        if not path:
-            return
-        try:
-            self.relay.set_chat_log_path(path)
-        except Exception as exc:
-            self.relay._log(f"Could not set the chat log path: {exc}")
-        self._render_settings()
-        self._refresh_target()
-
-    def _do_mdc_toggle(self):
-        from tkinter import messagebox
-
-        cfg = self.relay.cfg.setdefault("mdc_lookup", {})
-        turning_on = not bool(cfg.get("enabled"))
-        if turning_on:
-            if not messagebox.askyesno(
-                "Enable MDC lookups - use at your own risk",
-                "USE AT YOUR OWN RISK.\n\n"
-                "MDC lookups automate a logged-in GTA World website using your own session. "
-                "Automating a logged-in site may breach GTA World's rules, and any consequences "
-                "for your account are yours alone.\n\n"
-                "It is read-only: nothing is ever submitted or changed. You log in yourself in a "
-                "real browser window, and only the session cookie is stored, encrypted.\n\n"
-                "Enable MDC lookups?",
-                icon="warning", parent=self):
-                return
-        cfg["enabled"] = turning_on
-        saver = getattr(self, "save_config", None) or getattr(self, "_save_config", None)
-        try:
-            if callable(saver):
-                saver(self.relay.cfg)
-            self.relay.apply_config()
-        except Exception as exc:
-            self.relay._log(f"Could not change the MDC setting: {exc}")
-        self._render_settings()
-        if turning_on:
-            messagebox.showinfo(
-                "MDC lookups enabled",
-                "MDC lookups are ON. Ask for a code ten or a plate on the radio and the result "
-                "is read back to you.\n\nLog in with the Log in button above if you have not "
-                "already. Turn this off at any time.",
-                parent=self)
-        else:
-            messagebox.showinfo("MDC lookups disabled",
-                                "MDC lookups are OFF. No requests will be sent.", parent=self)
-
-    def _do_browse_file(self, entry, field):
-        from tkinter import filedialog
-
-        cur = entry.get().strip()
-        initial = os.path.dirname(cur) if cur else ""
-        path = filedialog.askopenfilename(
-            parent=self, title="Select " + str(field.get("label", "file")).lower(),
-            initialdir=initial or None,
-            filetypes=field.get("filetypes") or [("All files", "*.*")])
-        if not path:
-            return
-        try:
-            base = os.path.abspath(SCRIPT_DIR) if "SCRIPT_DIR" in globals() else None
-            if base and os.path.abspath(path).startswith(base + os.sep):
-                path = os.path.relpath(path, base).replace("\\", "/")
-        except Exception:
-            pass
-        entry.delete(0, "end")
-        entry.insert(0, path)
-
-    def _do_start(self):
-        self.relay.start()
-
-    def _do_test(self):
-        threading.Thread(target=self.relay.speak_test, daemon=True).start()
-
-
-    def _mdc_status_text(self):
-        try:
-            return self.relay.mdc_status_text()
-        except Exception:
-            return "Unavailable"
-
-    def _refresh_mdc_label(self):
-        if getattr(self, "_mdc_status_lbl", None) is not None:
-            try:
-                self._mdc_status_lbl.configure(text=self._mdc_status_text())
-            except Exception:
-                pass
-
-    def _do_mdc_login(self):
-        if getattr(self, "_mdc_status_lbl", None) is not None:
-            try:
-                self._mdc_status_lbl.configure(text="Opening browser - log in, then close it...")
-            except Exception:
-                pass
-
-        def _worker():
-            try:
-                ok, msg = self.relay.mdc_login()
-            except Exception as e:
-                ok, msg = False, str(e)
-            def _done():
-                self._refresh_mdc_label()
-                try:
-                    self._flash_hint("MDC: " + (msg or ("Logged in" if ok else "Login failed")), ok=ok)
-                except Exception:
-                    pass
-            try:
-                self.after(0, _done)
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _do_mdc_logout(self):
-        try:
-            ok, msg = self.relay.mdc_logout()
-        except Exception as e:
-            ok, msg = False, str(e)
-        self._refresh_mdc_label()
-        try:
-            self._flash_hint("MDC: " + (msg or ("Logged out" if ok else "Nothing to clear")), ok=ok)
-        except Exception:
-            pass
 
     def _make_readonly(self, textbox):
         def _block(event):
             ctrl = bool(event.state & 0x4)
             if ctrl and event.keysym.lower() in ("c", "a"):
                 return None
-            if event.keysym in ("Left", "Right", "Up", "Down", "Home", "End",
-                                 "Prior", "Next", "Shift_L", "Shift_R",
-                                 "Control_L", "Control_R"):
+            if event.keysym in ("Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next", "Shift_L", "Shift_R", "Control_L", "Control_R"):
                 return None
             return "break"
         try:
@@ -1924,335 +3574,11 @@ class DispatchApp(ctk.CTk):
         except Exception:
             pass
 
-    @staticmethod
-    def _est_text_height(text, width_chars=90, line_px=20, pad=18):
-        import math
-        lines = 0
-        for ln in text.split("\n"):
-            lines += max(1, math.ceil(len(ln) / width_chars))
-        return int(lines * line_px + pad)
-
-    def _clear_recent(self):
-        try:
-            self.relay.recent.clear()
-        except Exception:
-            pass
-        self._recent_sig = None
-        self._render_recent()
-
-    def _do_clear_chat(self):
-        """Empty the chat view and start the session log over."""
-        try:
-            self.relay.clear_chat_log()
-        except Exception:
-            pass
-        self._preview_sig = None
-        self._render_preview(force=True)
-
-    def _toggle_preview(self):
-        self._preview_on = not getattr(self, "_preview_on", False)
-        if self._preview_on:
-            self._preview_btn.configure(text="  Hide Chat")
-            self._preview_box.grid()
-            self._render_preview(force=True)
-        else:
-            self._preview_btn.configure(text="  Show Chat")
-            self._preview_box.grid_remove()
-
-    def _render_preview(self, force=False):
-        if not getattr(self, "_preview_on", False):
-            return
-        try:
-            lines = list(getattr(self.relay, "input_preview", []))
-        except Exception:
-            lines = []
-        sig = (len(lines), lines[-1] if lines else None)
-        if not force and sig == getattr(self, "_preview_sig", None):
-            return
-        self._preview_sig = sig
-        body = "\n".join(lines) if lines else (
-            "No chat read yet.\n\n"
-            "Press Start, then send or receive a message in game. Lines appear here "
-            "exactly as the app parsed them: (channel) sender: text"
-        )
-        try:
-            self._preview_box.configure(state="normal")
-            self._preview_box.delete("1.0", "end")
-            self._preview_box.insert("end", body)
-            self._preview_box.see("end")
-            self._preview_box.configure(state="disabled")
-        except Exception:
-            pass
-
-    def _tick(self):
-        running = self.relay.is_running()
-        pending = self.relay.player.pending()
-        speaking = running and pending > 0
-        if speaking:
-            color, txt, sub = PALETTE["speak"], "Speaking", "Playing dispatch audio"
-        elif running:
-            color, txt, sub = PALETTE["live"], "Listening", "Reading the game chat log"
-        else:
-            color, txt, sub = PALETTE["idle"], "Idle", "Not watching"
-        self._status_dot.configure(text_color=color)
-        self._status_text.configure(text=txt)
-        self._status_sub.configure(text=sub)
-        self._side_status.configure(
-            text="\u25cf" if self._sidebar_collapsed else f"\u25cf  {txt}", text_color=color)
-        self._side_queue.configure(text=f"queue: {pending}")
-
-        self._render_recent()
-        self._render_log()
-        self._render_debug()
-        self._render_preview()
-        self.after(700, self._tick)
-
-    def _render_recent(self):
-        items = list(self.relay.recent)
-        sig = (len(items), items[0]["time"] if items else None,
-               items[0]["dispatch"] if items else None)
-        if sig == self._recent_sig:
-            return
-        self._recent_sig = sig
-        for child in self._recent_frame.winfo_children():
-            child.destroy()
-        if not items:
-            ctk.CTkLabel(self._recent_frame, text="No calls yet.", font=self.f_b,
-                         text_color=PALETTE["muted"]).grid(row=0, column=0, sticky="w",
-                                                           padx=14, pady=14)
-            return
-        for i, item in enumerate(items):
-            disp = item.get("dispatch") or ""
-            skipped = disp.startswith("(skipped")
-            header = f"[{item['time']}]  {item['raw']}"
-            text = header + ("\n" + disp if disp else "")
-            box = ctk.CTkTextbox(self._recent_frame, font=self.f_b, corner_radius=10,
-                                 fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-                                 border_width=0, wrap="word", activate_scrollbars=False,
-                                 height=self._est_text_height(text))
-            box.grid(row=i, column=0, sticky="ew", padx=8, pady=5)
-            box.insert("1.0", text)
-            try:
-                box.tag_add("hdr", "1.0", "1.end")
-                box.tag_config("hdr", foreground=PALETTE["text"])
-                if disp:
-                    box.tag_add("disp", "2.0", "end")
-                    box.tag_config(
-                        "disp",
-                        foreground=PALETTE["muted"] if skipped else PALETTE["primary"],
-                    )
-            except Exception:
-                pass
-            self._make_readonly(box)
-
-    def _render_log(self):
-        text = "\n".join(self._log_lines)
-        if getattr(self, "_last_log", None) == text:
-            return
-        self._last_log = text
-        self._log_box.delete("1.0", "end")
-        self._log_box.insert("end", text)
-        self._log_box.see("end")
-
-    def _build_bugs(self):
-        page = ctk.CTkScrollableFrame(self._container, fg_color="transparent")
-        page.grid_columnconfigure(0, weight=1)
-        page.grid_rowconfigure(3, weight=1)
-        ctk.CTkLabel(page, text="Report a bug", font=self.f_title,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w",
-                                                       padx=26, pady=(22, 4))
-        ctk.CTkLabel(page, text="Send a bug straight to the developer, and watch the live diagnostics console.",
-                     font=self.f_b, text_color=PALETTE["muted"]).grid(
-            row=1, column=0, sticky="w", padx=26, pady=(0, 8))
-
-        form = self._card(page)
-        form.grid(row=2, column=0, sticky="ew", padx=22, pady=8)
-        form.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(form, text="What went wrong?", font=self.f_h,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 2))
-        self._bug_entry = ctk.CTkTextbox(form, height=120, font=self.f_b, corner_radius=10,
-                                         fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-                                         border_width=0, wrap="word")
-        self._bug_entry.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
-        ctk.CTkLabel(form, text="Contact (optional \u2014 Discord handle or email so the dev can follow up)",
-                     font=self.f_s, text_color=PALETTE["muted"]).grid(row=2, column=0, sticky="w", padx=16)
-        self._bug_contact = ctk.CTkEntry(form, font=self.f_b, corner_radius=10,
-                                         fg_color=PALETTE["card_alt"], border_width=0)
-        self._bug_contact.grid(row=3, column=0, sticky="ew", padx=16, pady=(2, 8))
-        actions = ctk.CTkFrame(form, fg_color="transparent")
-        actions.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 12))
-        actions.grid_columnconfigure(1, weight=1)
-        ctk.CTkButton(actions, text="  Send bug report", image=self._icon("flag", 16, IC_WHITE),
-                      compound="left", font=self.f_bb, height=40, corner_radius=10,
-                      fg_color=PALETTE["primary"], hover_color=PALETTE["primary_hover"],
-                      command=self._send_bug).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(actions, text="Save to file", width=110, height=40, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=self._save_bug_report).grid(row=0, column=2, sticky="e", padx=6)
-        ctk.CTkButton(actions, text="Copy", width=80, height=40, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=self._copy_bug_report).grid(row=0, column=3, sticky="e", padx=6)
-        ctk.CTkButton(actions, text="Open folder", width=110, height=40, corner_radius=10,
-                      font=self.f_bb, fg_color=PALETTE["neutral"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["neutral_hover"],
-                      command=self._open_report_folder).grid(row=0, column=4, sticky="e", padx=6)
-        self._bug_status = ctk.CTkLabel(actions, text="", font=self.f_b, text_color=PALETTE["muted"],
-                                       wraplength=420, justify="left")
-        self._bug_status.grid(row=1, column=0, columnspan=5, sticky="w", padx=2, pady=(8, 0))
-        ctk.CTkLabel(form, text="Reports are rate-limited and stripped of API keys and other secrets before sending.",
-                     font=self.f_s, text_color=PALETTE["muted"]).grid(row=5, column=0, sticky="w", padx=16, pady=(0, 12))
-
-        console = self._card(page)
-        console.grid(row=3, column=0, sticky="nsew", padx=22, pady=8)
-        console.grid_columnconfigure(0, weight=1)
-        console.grid_rowconfigure(1, weight=1)
-        header = ctk.CTkFrame(console, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
-        header.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(header, text="Diagnostics console", font=self.f_h,
-                     text_color=PALETTE["text"]).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(header, text="Copy", width=64, height=28, corner_radius=8,
-                      font=self.f_s, fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["primary_hover"], command=self._copy_debug).grid(row=0, column=2, sticky="e", padx=(6, 0))
-        ctk.CTkButton(header, text="Clear", width=64, height=28, corner_radius=8,
-                      font=self.f_s, fg_color=PALETTE["card_alt"], text_color=PALETTE["text"],
-                      hover_color=PALETTE["primary_hover"], command=self._clear_debug).grid(row=0, column=3, sticky="e", padx=(6, 0))
-        self._debug_box = ctk.CTkTextbox(console, height=280, font=self.f_mono, corner_radius=10,
-                                         fg_color="#0f172a", text_color="#8ef0a6",
-                                         border_width=0, wrap="none")
-        self._debug_box.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 14))
-        self._debug_box.configure(state="disabled")
-        return page
-
-    def _send_bug(self):
-        msg = self._bug_entry.get("1.0", "end").strip()
-        contact = self._bug_contact.get().strip()
-        try:
-            ok, info = self.relay.report_bug(msg, contact)
-        except Exception as exc:
-            ok, info = False, f"Could not send: {exc}"
-        self._bug_status.configure(text=info,
-                                   text_color=PALETTE["start"] if ok else PALETTE["stop"])
-        if ok:
-            self._bug_entry.delete("1.0", "end")
-
-    def _report_dir(self):
-        from modules import app_paths
-
-        path = os.path.join(app_paths.user_data_dir(), "bug_reports")
-        os.makedirs(path, exist_ok=True)
-        return path
-
-    def _bug_report_text(self):
-        import platform
-        from modules import app_paths
-
-        msg = self._bug_entry.get("1.0", "end").strip()
-        contact = self._bug_contact.get().strip()
-        try:
-            target = self.relay.chat_log_path() or "(not resolved)"
-        except Exception:
-            target = "(unknown)"
-        tts = _get(self.relay.cfg, ["tts", "provider"], "?")
-        head = [
-            f"911 Dispatch Relay {APP_VERSION} bug report",
-            f"When: {datetime.now().isoformat(timespec='seconds')}",
-            f"OS: {platform.platform()}  Python: {platform.python_version()}",
-            f"Installed build: {'yes' if app_paths.is_frozen() else 'no (running from source)'}",
-            f"Config: {getattr(self.relay, 'config_path', '?')}",
-            f"Chat log: {target}",
-            f"Voice: {tts}   Running: {'yes' if self.relay.is_running() else 'no'}",
-            f"Contact: {contact or '(none given)'}",
-            "",
-            "What went wrong:",
-            msg or "(nothing written)",
-            "",
-            "Recent log:",
-        ]
-        return "\n".join(head + list(self._log_lines)[-60:])
-
-    def _save_bug_report(self):
-        try:
-            name = "bug-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".txt"
-            path = os.path.join(self._report_dir(), name)
-            with io.open(path, "w", encoding="utf-8") as fh:
-                fh.write(self._bug_report_text())
-        except Exception as exc:
-            self._bug_status.configure(text=f"Could not save the report: {exc}",
-                                       text_color=PALETTE["stop"])
-            return
-        self._bug_status.configure(text=f"Saved to {path}", text_color=PALETTE["start"])
-
-    def _copy_bug_report(self):
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(self._bug_report_text())
-            self._bug_status.configure(
-                text="Report copied - paste it to the dev on Discord.",
-                text_color=PALETTE["start"])
-        except Exception as exc:
-            self._bug_status.configure(text=f"Could not copy: {exc}",
-                                       text_color=PALETTE["stop"])
-
-    def _open_report_folder(self):
-        try:
-            path = self._report_dir()
-            if os.name == "nt":
-                os.startfile(path)
-            else:
-                import subprocess
-                subprocess.Popen(["xdg-open", path])
-            self._bug_status.configure(text=path, text_color=PALETTE["muted"])
-        except Exception as exc:
-            self._bug_status.configure(text=f"Could not open the folder: {exc}",
-                                       text_color=PALETTE["stop"])
-
-    def _clear_debug(self):
-        self._log_lines.clear()
-        self._last_debug = None
-        self._render_debug()
-
-    def _copy_debug(self):
-        try:
-            self.clipboard_clear()
-            self.clipboard_append("\n".join(self._log_lines))
-        except Exception:
-            pass
-
-    def _render_debug(self):
-        box = getattr(self, "_debug_box", None)
-        if box is None:
-            return
-        debug_on = bool(_get(self.relay.cfg, ["ui", "debug"], False))
-        lines = list(self._log_lines)
-        if not debug_on:
-            lines = [ln for ln in lines if any(
-                h in ln.lower() for h in
-                ("error", "failed", "exception", "traceback", "warn", "could not", "unavailable"))]
-        text = "\n".join(lines)
-        if not text:
-            text = "Waiting for activity\u2026" if debug_on else "No errors or warnings logged."
-        if text == self._last_debug:
-            return
-        self._last_debug = text
-        try:
-            box.configure(state="normal")
-            box.delete("1.0", "end")
-            box.insert("end", text)
-            box.see("end")
-            box.configure(state="disabled")
-        except Exception:
-            pass
-
     def _min_to_tray_enabled(self):
         return bool(_get(self.relay.cfg, ["ui", "minimize_to_tray"], False))
 
     def _on_unmap(self, event):
-        if event.widget is not self:
-            return
-        if not self._min_to_tray_enabled():
+        if event.widget is not self or not self._min_to_tray_enabled():
             return
         try:
             if self.state() != "iconic":
@@ -2266,30 +3592,25 @@ class DispatchApp(ctk.CTk):
             return
         try:
             import pystray
-            from PIL import Image
+            from PIL import Image as _PILImage
         except Exception:
             return
-        image = self._tray_image(Image)
+        p = (
+            app_paths.resource_path("assets", "app_icon.png")
+            if app_paths is not None
+            else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app_icon.png")
+        )
+        img = _PILImage.open(p) if os.path.exists(p) else _PILImage.new("RGB", (64, 64), (10, 16, 29))
         menu = pystray.Menu(
             pystray.MenuItem("Show 911 Dispatch Relay", self._tray_show, default=True),
             pystray.MenuItem("Quit", self._tray_quit),
         )
-        self._tray_icon = pystray.Icon("dispatch_relay", image, "911 Dispatch Relay", menu)
+        self._tray_icon = pystray.Icon("dispatch_relay", img, "911 Dispatch Relay", menu)
         self.after(0, self.withdraw)
         threading.Thread(target=self._tray_icon.run, daemon=True).start()
 
-    def _tray_image(self, Image):
-        try:
-            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            p = os.path.join(base, "assets", "app.ico")
-            if os.path.exists(p):
-                return Image.open(p)
-        except Exception:
-            pass
-        return Image.new("RGB", (64, 64), (37, 99, 235))
-
     def _tray_show(self, icon=None, item=None):
-        self.after(0, self._restore_from_tray)
+        self._safe_after(self._restore_from_tray)
 
     def _restore_from_tray(self):
         try:
@@ -2312,10 +3633,15 @@ class DispatchApp(ctk.CTk):
 
     def _tray_quit(self, icon=None, item=None):
         self._stop_tray()
-        self.after(0, self._on_close)
+        self._safe_after(self._on_close)
 
     def _on_close(self):
-        self._preview_on = False
+        self._closing = True
+        try:
+            if hasattr(self, "_hero_banner"):
+                self._hero_banner.shutdown()
+        except Exception:
+            pass
         self._stop_tray()
         try:
             self.relay.shutdown()
@@ -2324,9 +3650,5 @@ class DispatchApp(ctk.CTk):
 
 
 def run_app(relay, save_config):
-    try:
-        ctk.deactivate_automatic_dpi_awareness()
-    except Exception:
-        pass
     app = DispatchApp(relay, save_config)
     app.mainloop()

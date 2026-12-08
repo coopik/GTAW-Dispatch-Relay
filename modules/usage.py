@@ -26,7 +26,7 @@ def elevenlabs_credits(api_key: str, timeout: int = 12) -> dict:
             "tier": tier,
             "reset": d.get("next_character_count_reset_unix"),
         }
-    except Exception as e:  # noqa: BLE001 - surfaced to the UI as a note
+    except Exception as e:
         return {"ok": False, "error": _short_error(e)}
 
 
@@ -53,7 +53,7 @@ def openai_credits(base_url: str, api_key: str, timeout: int = 12) -> dict:
                     "limit": d.get("total_granted"),
                     "unit": "USD",
                 }
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return {"ok": False, "error": "provider does not expose a balance"}
 

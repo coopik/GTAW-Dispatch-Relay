@@ -48,7 +48,6 @@ SCENARIO = [
 
 
 def radio_line(text):
-    """Turn plain text into a radio line, or pass a full chat line through."""
     text = str(text)
     if text.startswith(("**", "[", "*", "(", ">")) or " says: " in text:
         return text
@@ -69,7 +68,6 @@ def write_storage(path, lines, keep):
 
 
 def write_session(path, lines, keep):
-    """Write the FiveM Chat Log Assistant's plain text session file."""
     with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines[-keep:]))
         if lines:

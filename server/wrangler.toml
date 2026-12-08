@@ -1,0 +1,3 @@
+name = "dispatch-relay-reports"
+main = "bug_report_worker.js"
+compatibility_date = "2026-01-01"

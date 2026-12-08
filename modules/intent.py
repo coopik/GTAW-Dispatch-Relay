@@ -1,33 +1,14 @@
-"""
-Radio intent recognition for unit traffic.
-
-The flagger used to gate unit transmissions behind a narrow keyword whitelist,
-so a line only counted as radio traffic if it carried a literal code word
-("code six", "shots fired", "in pursuit"). Players do not talk like that. They
-say "I need backup on Calais" or "active brawl at Hawick's Clothing, roll
-backup", and every one of those was dropped on the floor.
-
-This module reads a transmission the way a dispatcher would and answers three
-questions:
-
-  1. What is being asked for?  -> request: backup (Code 3) / additional (Code 2)
-  2. What happened?            -> incident label, category, weight
-  3. Where?                    -> location, corrected against the gazetteer
-
-Nothing here is model driven. It is a deterministic lexicon, so the same
-transmission always grades the same way and the operator can predict it.
-"""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 
-try:  # San Andreas gazetteer, used to validate and correct spoken locations
+try:
     from modules.geo import correct_location as geo_correct_location
     from modules.geo import is_known_place as geo_is_known_place
     from modules.geo import match_place as geo_match_place
-except Exception:  # pragma: no cover - script/frozen import styles
+except Exception:
     try:
         from .geo import correct_location as geo_correct_location
         from .geo import is_known_place as geo_is_known_place
@@ -46,17 +27,11 @@ except Exception:  # pragma: no cover - script/frozen import styles
 BACKUP = "backup"
 ADDITIONAL = "additional"
 
-# A transmission needs at least this much weight to be worth air time on its
-# own. An explicit request for help is always actionable regardless of score.
 MIN_ACTIONABLE = 14
 
 _I = re.IGNORECASE
 
-# ---------------------------------------------------------------------------
-# What is being asked for
-# ---------------------------------------------------------------------------
 
-# "backup" is an emergency response: lights and siren, Code 3.
 _REQUEST_BACKUP = re.compile(
     r"\bback[-\s]?up\b|\bcover unit\b|\ba cover\b|\bcode\s*3\b|\bexpedite\b|"
     r"need(?:s|ing)?\s+(?:immediate\s+)?(?:help|assistance)|"
@@ -67,12 +42,6 @@ _REQUEST_BACKUP = re.compile(
     _I,
 )
 
-# A bare noun is not a request. "Requesting a supervisor" is a request;
-# "anyone know where the supervisor is" is chatter. Additional-unit wording has
-# to be introduced by a real request verb before it counts.
-#
-# Deliberately NOT required for backup: missing a backup request is far worse
-# than announcing one, so "backup on Calais" stands on its own.
 _REQUEST_VERB = re.compile(
     r"\b(?:request(?:ing|ed|s)?|need(?:s|ing|ed)?|send(?:ing)?|roll(?:ing)?|"
     r"start(?:ing)?|dispatch|get me|get us|can i get|can we get|could i get|"
@@ -80,7 +49,6 @@ _REQUEST_VERB = re.compile(
     _I,
 )
 
-# "additional" is a routine extra unit: no lights, no siren, Code 2.
 _REQUEST_ADDITIONAL = re.compile(
     r"\badditionals?\b|\badditional unit\b|\banother unit\b|\bone more unit\b|"
     r"\bmore units?\b|\bsecond unit\b|\bextra unit\b|\bunits? to assist\b|"
@@ -88,15 +56,6 @@ _REQUEST_ADDITIONAL = re.compile(
     _I,
 )
 
-# ---------------------------------------------------------------------------
-# What happened
-#
-# (category, spoken label, weight, inherently a priority, pattern)
-#
-# Weights are tuned so that one clear violent incident clears MIN_ACTIONABLE on
-# its own, while soft chatter ("suspicious vehicle") needs a second signal or an
-# explicit request before it takes the air.
-# ---------------------------------------------------------------------------
 
 _INCIDENTS: list[tuple[str, str, int, bool, re.Pattern]] = [
     ("officer", "officer needs help", 60, True, re.compile(
@@ -165,22 +124,18 @@ _INCIDENTS: list[tuple[str, str, int, bool, re.Pattern]] = [
         r"\bcode 4\b|\bsuspect secured\b", _I)),
 ]
 
-# "active", "in progress", "right now" turn a cold report into a hot one.
 _IN_PROGRESS = re.compile(
     r"\bactive(?:ly)?\b|\bin progress\b|\bright now\b|\bhappening now\b|"
     r"\bongoing\b|\bcurrently\b|\bas we speak\b|\bjust (?:now|occurred|happened)\b",
     _I,
 )
 
-# Multiple suspects or victims raises the stakes.
 _ESCALATORS = re.compile(
     r"\bmultiple\b|\bseveral\b|\bnumerous\b|\bgroup of\b|\bcrowd\b|"
     r"\bgang\b|\ba dozen\b|\blarge\b",
     _I,
 )
 
-# Out of character or meta chatter that leaked into the feed. These never take
-# the air no matter what else they contain.
 _META = re.compile(
     r"^\s*(?:\(\(|//|\.\.|ooc\b|\(ooc)|\bmeta\b|\bafk\b|\bbrb\b|"
     r"\bteamspeak\b|\bdiscord\b|\bmic\b(?! ?check ?up)|\blagging\b|\bcrashed\b|"
@@ -188,19 +143,13 @@ _META = re.compile(
     _I,
 )
 
-# A question is a request for information, not a report of an incident.
 _QUESTION = re.compile(
     r"^\s*(?:can|could|would|does|do|did|is|are|was|were|who|what|when|where|"
     r"why|how|any(?:one|body))\b",
     _I,
 )
 
-# ---------------------------------------------------------------------------
-# Where
-# ---------------------------------------------------------------------------
 
-# Stop the location capture before the next clause begins, so "backup on
-# Calais, suspect is armed" yields "Calais" and not the whole tail.
 _LOC_STOP = (
     r"(?=,|\.|;|$|\s+\b(?:roll|send|requesting|request|need|needs|needing|"
     r"code|with|and|but|suspect|susp|male|female|possible|advise|advised|"
@@ -212,7 +161,6 @@ _LOC_RE = re.compile(
     _I,
 )
 
-# Words that look like a location capture but are not places.
 _LOC_BLOCKLIST = {
     "scene", "foot", "me", "us", "him", "her", "them", "it", "my location",
     "location", "the way", "my way", "our way", "the air", "the radio",
@@ -220,8 +168,6 @@ _LOC_BLOCKLIST = {
     "the ground", "top", "the phone", "duty", "patrol", "a call", "the call",
 }
 
-# Time and courtesy phrases that trail a place name grammatically but are not
-# part of it: "outside Hawick's Clothing right now" -> "Hawick's Clothing".
 _LOC_TAIL_RE = re.compile(
     r"\s+(?:right now|now|as we speak|at this time|currently|immediately|"
     r"asap|please|over|in progress|still|code\s*\d+)$",
@@ -230,13 +176,10 @@ _LOC_TAIL_RE = re.compile(
 
 
 def extract_location(text: str) -> str | None:
-    """Pull a place name out of a transmission and correct it against the
-    gazetteer. Returns None when nothing place-like is present."""
     raw = str(text or "")
     best = None
     for m in _LOC_RE.finditer(raw):
         cand = (m.group(1) or "").strip(" \t.,;:-'")
-        # Peel off trailing time phrases, repeatedly ("... right now please").
         prev = None
         while prev != cand:
             prev = cand
@@ -245,7 +188,6 @@ def extract_location(text: str) -> str | None:
             continue
         if cand.lower() in _LOC_BLOCKLIST:
             continue
-        # A known place always wins over a mere grammatical match.
         try:
             if geo_is_known_place(cand):
                 return geo_correct_location(cand) or cand
@@ -262,23 +204,17 @@ def extract_location(text: str) -> str | None:
     return best
 
 
-# ---------------------------------------------------------------------------
-# Result
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class Intent:
-    """What a single unit transmission actually means."""
 
-    request: str | None = None       # BACKUP, ADDITIONAL or None
-    incident: str | None = None      # spoken label, e.g. "a fight in progress"
-    category: str | None = None      # lexicon category, e.g. "violence"
-    location: str | None = None      # corrected place name
-    priority: bool = False           # True means Code 3
+    request: str | None = None
+    incident: str | None = None
+    category: str | None = None
+    location: str | None = None
+    priority: bool = False
     score: int = 0
-    actionable: bool = False         # worth putting on the air at all
-    meta: bool = False               # out of character / not real traffic
+    actionable: bool = False
+    meta: bool = False
     signals: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
@@ -296,7 +232,6 @@ class Intent:
 
 
 def analyze(text: str) -> Intent:
-    """Grade one transmission. Never raises."""
     raw = str(text or "").strip()
     out = Intent()
     if not raw:
@@ -307,8 +242,6 @@ def analyze(text: str) -> Intent:
         out.meta = True
         return out
 
-    # 1. What is being asked for. Backup outranks additional when both appear,
-    #    because the emergency response is the safe reading.
     if _REQUEST_BACKUP.search(low):
         out.request = BACKUP
         out.signals.append("request:backup")
@@ -316,8 +249,6 @@ def analyze(text: str) -> Intent:
         out.request = ADDITIONAL
         out.signals.append("request:additional")
 
-    # 2. What happened. Highest weight wins as the primary incident; every
-    #    other distinct category adds a smaller corroborating bonus.
     primary = None
     score = 0
     for cat, label, weight, prio, pat in _INCIDENTS:
@@ -343,25 +274,20 @@ def analyze(text: str) -> Intent:
         out.signals.append("escalator")
         score += 8
 
-    # An explicit request for help is itself strong evidence.
     if out.request == BACKUP:
         score += 30
     elif out.request == ADDITIONAL:
         score += 16
 
-    # A bare question with no incident behind it is not dispatchable traffic.
     if primary is None and out.request is None and _QUESTION.search(low):
         out.score = 0
         return out
 
-    # 3. Where.
     out.location = extract_location(raw)
     if out.location:
         out.signals.append("location")
         score += 8
 
-    # Priority: asking for backup, an inherently violent incident, or a soft
-    # incident that is explicitly happening right now.
     out.priority = bool(
         out.request == BACKUP
         or (primary is not None and primary[3])
@@ -374,7 +300,6 @@ def analyze(text: str) -> Intent:
 
 
 def describe(intent: Intent, callsign: str | None = None) -> str:
-    """A short plain-text summary, used for logs and the activity feed."""
     bits = []
     if callsign:
         bits.append(str(callsign))

@@ -2,8 +2,8 @@
 
 **Version 1.6.0**
 
-An AI LAPD radio dispatcher for GTA World / FiveM roleplay. It watches your game
-chat log, spots 911 calls and unit radio traffic, writes a realistic LAPD
+An AI LSPD radio dispatcher for GTA World / FiveM roleplay. It watches your game
+chat log, spots 911 calls and unit radio traffic, writes a realistic LSPD
 dispatch broadcast, and reads it aloud over a radio-effect voice.
 
 ```
@@ -306,7 +306,7 @@ tts:
   elevenlabs:
     api_key: ''            # leave blank to use the env var above
     voice_id: pYduSEMlSc5NZ5UXU4aO
-    model_id: eleven_turbo_v2
+    model_id: eleven_v4
     stability: 0.85
     similarity_boost: 0.75
     style: 0.0
@@ -324,7 +324,7 @@ tts:
 
 | Model | Latency | Use it when |
 |---|---|---|
-| `eleven_turbo_v2` | Lowest | **Recommended.** Dispatch needs to be fast |
+| `eleven_v4` | Lowest | **Recommended.** Dispatch needs to be fast |
 | `eleven_multilingual_v2` | Higher | You need non-English |
 | `eleven_monolingual_v1` | Higher | Legacy |
 
@@ -382,14 +382,14 @@ the chipmunk voice. Everything is now resampled to a single
 Even with a locked voice, `Shots fired!!!` and `ARMED AND DANGEROUS` make any
 TTS engine speed up and raise pitch. The app now flattens `!!!`, `...`, `--`
 and SHOUTED WORDS before synthesis, while preserving real abbreviations like
-`RD`, `TAC`, `EMS`, `LAPD` and `BOLO`.
+`RD`, `TAC`, `EMS`, `LSPD` and `BOLO`.
 
 ---
 
 # 10. What Smart Dispatch is
 
 **Smart Dispatch is the AI layer that turns a panicked player's chat message
-into a professional LAPD radio broadcast.**
+into a professional LSPD radio broadcast.**
 
 ## The problem it solves
 
@@ -428,13 +428,13 @@ Reading that aloud is useless. Smart Dispatch produces:
 Step 4 runs one of two engines:
 
 **A. The offline generator (default, free)**
-A hand-written LAPD call-out builder. It matches the incident against ~60 San
+A hand-written LSPD call-out builder. It matches the incident against ~60 San
 Andreas Penal Code sections, decides the response code, corrects the location,
 attaches the RD, and varies its openings and closings. It needs no key, costs
 nothing, and never rate-limits. It is genuinely good, just more formulaic.
 
 **B. The AI rewrite (optional, needs a key)**
-Sends the situation to an LLM with a detailed LAPD RTO system prompt. Handles
+Sends the situation to an LLM with a detailed LSPD RTO system prompt. Handles
 unusual calls the offline generator has no template for, and phrases things
 more naturally. This is what most people mean by "Smart Dispatch".
 
@@ -555,12 +555,12 @@ If the AI is silently not being used, check in this order:
 | `reasoning_effort: low` | For reasoning models. `low` keeps hidden reasoning short so the spoken text is not truncated |
 | `timeout: 20` | Seconds before giving up and using the offline call-out |
 | `tac_referral: true` | Adds "refer to TAC-1" on priority calls |
-| `repeat_location: true` | LAPD realism. The RTO says the address twice for clarity over the radio ("at Grove Street, Grove Street"). Set `false` to state it once |
-| `system_prompt` | Override the built-in LAPD RTO prompt entirely. Leave unset unless you know what you're doing |
+| `repeat_location: true` | LSPD realism. The RTO says the address twice for clarity over the radio ("at Grove Street, Grove Street"). Set `false` to state it once |
+| `system_prompt` | Override the built-in LSPD RTO prompt entirely. Leave unset unless you know what you're doing |
 
 #### Why the location is said twice
 
-This is intentional, not a glitch. Real LAPD RTOs double-call the address so a
+This is intentional, not a glitch. Real LSPD RTOs double-call the address so a
 unit that missed it the first time over engine noise or a stepped-on
 transmission still gets it:
 
@@ -625,7 +625,7 @@ resolve to the same unit:
 
 A canine unit is always read **"K nine"**, never "King nine" or "Kilo nine".
 
-NATO spellings are accepted and folded onto the LAPD word for the same letter,
+NATO spellings are accepted and folded onto the LSPD word for the same letter,
 so typing `2 Alpha 55` is still read "two Adam fifty-five". Mixing forms is
 fine: if you list `25T15`, a transmission from `25 Tom 15` still matches.
 
@@ -865,7 +865,7 @@ geo:
 
 ## RDs (reporting districts)
 
-Real LAPD broadcasts close with the incident number and the reporting district:
+Real LSPD broadcasts close with the incident number and the reporting district:
 
 > *"...Incident 171 in RD 193."*
 
@@ -891,7 +891,7 @@ The rules, exactly as specified:
 - RDs are **invented but stable**: the same location always gets the same RD,
   for the whole session and across restarts. `Grove St` and `Grove Street` get
   the same RD, and so do `Little Soeul` and `Little Seoul`. First two digits
-  are derived from the district's LAPD division, so nearby streets get related
+  are derived from the district's LSPD division, so nearby streets get related
   RDs.
 
 ---
@@ -1270,6 +1270,6 @@ incident being sent to the AI twice.
 - Check your server's rules before using it. Some servers restrict dispatch
   tools. That is their call, not this app's.
 - Not affiliated with Rockstar Games, GTA World, or the Los Angeles Police
-  Department. LAPD codes and procedures are used for roleplay realism only.
+  Department. LSPD codes and procedures are used for roleplay realism only.
 - **Never share your `config.yaml`** if you put keys in it. Prefer the
   environment variables in [section 8](#8-elevenlabs-key-and-permissions).

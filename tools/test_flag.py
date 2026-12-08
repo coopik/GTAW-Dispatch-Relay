@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Offline flag tester - see README, "Testing without being in game".
 from __future__ import annotations
 
 import os
@@ -11,10 +10,10 @@ for _p in (_ROOT, _HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import yaml  # noqa: E402
+import yaml
 
-from modules.flagger import Flagger  # noqa: E402
-from modules import llm as llm_mod  # noqa: E402
+from modules.flagger import Flagger
+from modules import llm as llm_mod
 
 USAGE = """Usage: test_flag.py [options] "radio line" ["another line" ...]
 
@@ -120,15 +119,17 @@ def main() -> int:
         cfg = yaml.safe_load(fh) or {}
 
     fcfg = dict(cfg.get("flagging", {}) or {})
-    # The app hands the flagger the call signs and the MDC block, otherwise
-    # anything scoped to "own" - and every code ten / plate run - is ignored.
     fcfg["own_callsigns"] = (cfg.get("location", {}) or {}).get("callsigns", []) or []
     fcfg["mdc_lookup"] = dict(cfg.get("mdc_lookup", {}) or {})
     if force_all:
-        for key in ("code_six", "code_seven", "cad_updates", "clear", "opg",
-                    "end_of_watch", "out_status", "alarms", "panic", "radio"):
+        for key in ("code_six", "code_seven", "cad_updates", "clear_ack", "opg",
+                    "end_of_watch", "out_status", "alarms"):
             if isinstance(fcfg.get(key), dict):
                 fcfg[key] = dict(fcfg[key], scope="all", enabled=True)
+        if isinstance(fcfg.get("alarms"), dict):
+            fcfg["alarms"]["vehicle"] = True
+        fcfg["panic_button"] = True
+        fcfg["radio_traffic"] = True
         fcfg["mdc_lookup"] = dict(fcfg["mdc_lookup"], enabled=True, scope="all")
 
     flagger = Flagger(fcfg)
@@ -172,7 +173,7 @@ def main() -> int:
                   % (f.get("lookup", "?"), f.get("target", "?")))
         try:
             dispatch = processor.process(f)
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             dispatch = ""
             print("   (dispatch build error: %s)" % exc)
         if dispatch:

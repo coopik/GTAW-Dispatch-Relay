@@ -64,6 +64,6 @@ def list_monitors() -> list:
     return mons
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     for mon in list_monitors():
         print(mon)

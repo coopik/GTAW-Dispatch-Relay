@@ -83,7 +83,7 @@ def dpapi_available() -> bool:
     if os.name != "nt":
         return False
     try:
-        import win32crypt  # noqa: F401
+        import win32crypt
         return True
     except Exception:
         return False
@@ -91,7 +91,7 @@ def dpapi_available() -> bool:
 
 def playwright_available() -> bool:
     try:
-        import playwright  # noqa: F401
+        import playwright
         return True
     except Exception:
         return False

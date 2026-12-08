@@ -9,6 +9,79 @@ import threading
 import numpy as np
 
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech/"
+ELEVENLABS_MODELS_URL = "https://api.elevenlabs.io/v1/models"
+
+ELEVENLABS_MODELS = [
+    "eleven_v4",
+    "eleven_v3",
+    "eleven_flash_v2_5",
+    "eleven_turbo_v2_5",
+    "eleven_multilingual_v2",
+    "eleven_turbo_v2",
+    "eleven_monolingual_v1",
+]
+
+EDGE_VOICES = [
+    "en-US-AriaNeural",
+    "en-US-JennyNeural",
+    "en-US-MichelleNeural",
+    "en-US-AvaNeural",
+    "en-US-GuyNeural",
+    "en-US-AndrewNeural",
+    "en-US-ChristopherNeural",
+    "en-US-EricNeural",
+    "en-GB-SoniaNeural",
+    "en-GB-RyanNeural",
+]
+
+GOOGLE_VOICES = [
+    "en-US-Neural2-F",
+    "en-US-Neural2-C",
+    "en-US-Neural2-E",
+    "en-US-Neural2-G",
+    "en-US-Neural2-H",
+    "en-US-Neural2-D",
+    "en-US-Neural2-A",
+    "en-US-Wavenet-F",
+    "en-US-Wavenet-D",
+    "en-US-Studio-O",
+    "en-US-Studio-Q",
+]
+
+
+def fetch_elevenlabs_models(api_key: str, timeout: int = 10) -> tuple[bool, list[str], str]:
+    import requests
+
+    key = str(api_key or "").strip() or os.getenv("ELEVENLABS_API_KEY", "").strip()
+    if not key:
+        return False, list(ELEVENLABS_MODELS), "Enter your ElevenLabs API key first to fetch live models."
+    try:
+        resp = requests.get(
+            ELEVENLABS_MODELS_URL,
+            headers={"xi-api-key": key, "accept": "application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code == 401:
+            return False, list(ELEVENLABS_MODELS), "ElevenLabs rejected the API key (401)."
+        resp.raise_for_status()
+        data = resp.json()
+        ids: list[str] = []
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("can_do_text_to_speech", True):
+                    mid = str(item.get("model_id") or "").strip()
+                    if mid and mid not in ids:
+                        ids.append(mid)
+        if not ids:
+            return False, list(ELEVENLABS_MODELS), "No TTS models returned; using built-in list."
+        if "eleven_v4" in ids:
+            ids.remove("eleven_v4")
+            ids.insert(0, "eleven_v4")
+        return True, ids, f"Loaded {len(ids)} TTS models from ElevenLabs."
+    except Exception as exc:
+        return False, list(ELEVENLABS_MODELS), f"Could not fetch models ({exc}); using built-in list."
 
 _FFMPEG_READY = False
 
@@ -26,31 +99,38 @@ _DIGIT_WORDS = {
 }
 
 
+_CS_TOKEN_RE = re.compile(r"\b(\d{1,2})([A-Za-z]{2,4})(\d{1,3})\b")
+
+
 def verbalize_numbers(text: str) -> str:
     if not text:
         return text
 
+    def _cs_repl(m: "re.Match") -> str:
+        d1 = " ".join(_DIGIT_WORDS[d] for d in m.group(1))
+        letters = " ".join(m.group(2).upper())
+        d2 = " ".join(_DIGIT_WORDS[d] for d in m.group(3))
+        return f"{d1} {letters} {d2}"
+
     def _repl(m: "re.Match") -> str:
         return " ".join(_DIGIT_WORDS[d] for d in m.group(0))
 
-    out = re.sub(r"\d+", _repl, text)
+    out = _CS_TOKEN_RE.sub(_cs_repl, text)
+    out = re.sub(r"(?<=[A-Za-z])(\d+)", r" \1", out)
+    out = re.sub(r"(\d+)(?=[A-Za-z])", r"\1 ", out)
+    out = re.sub(r"\d+", _repl, out)
     return re.sub(r"\s+", " ", out).strip()
 
 
 _SPEAK_STRIP = re.compile(r"[|\\/\[\]{}<>~^_=+*#@]+")
 
-# A dispatcher reads every call in the same flat, bored monotone. Neural voices
-# do the opposite: they act the punctuation. "!!!" and SHOUTED WORDS make
-# ElevenLabs and Edge speed up and get excited, which is why the same app
-# sounded calm on one call and frantic on the next. Flatten those cues.
 _EXCLAIM_RE = re.compile(r"!+")
 _QUESTION_RUN_RE = re.compile(r"\?{2,}")
 _ELLIPSIS_RE = re.compile(r"\.{2,}")
 _DASH_RUN_RE = re.compile(r"\s*--+\s*")
 _CAPS_WORD_RE = re.compile(r"\b(?![AI]\b)[A-Z]{3,}\b")
-# Words we must NOT de-capitalise: radio alphabet + codes read as letters.
 _KEEP_CAPS = {
-    "RD", "TAC", "EMS", "LAPD", "LASD", "PD", "FD", "ADW", "GTA", "DUI",
+    "RD", "TAC", "EMS", "LSPD", "LSSD", "PD", "FD", "ADW", "GTA", "DUI",
     "BOLO", "APB", "RP", "AKA", "ETA", "CHP", "SWAT", "K9", "MDC", "MDT",
 }
 
@@ -63,34 +143,26 @@ def _flatten_caps(match: "re.Match") -> str:
 
 
 def clean_for_speech(text: str) -> str:
-    """Normalise text so the voice delivery stays flat and consistent."""
     if not text:
         return text
     t = _SPEAK_STRIP.sub(" ", text)
     t = re.sub(r"\s*&\s*", " and ", t)
-    # Kill emotional punctuation - a period keeps the cadence even.
     t = _EXCLAIM_RE.sub(".", t)
     t = _QUESTION_RUN_RE.sub("?", t)
     t = _ELLIPSIS_RE.sub(".", t)
     t = _DASH_RUN_RE.sub(", ", t)
-    # SHOUTING -> normal case, so the voice stops "performing" it.
     t = _CAPS_WORD_RE.sub(_flatten_caps, t)
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     t = re.sub(r"\s+", " ", t).strip()
     return t
 
 
-# --- Output conditioning ----------------------------------------------------
-# Every provider returns a different sample rate and a different loudness.
-# Normalising both is what stops the "sometimes chipmunks, sometimes quiet,
-# sometimes blown out" behaviour operators reported.
 OUTPUT_SR = 24000
 _TARGET_RMS = 0.08
 _PEAK_CEILING = 0.97
 
 
 def resample_to(samples: np.ndarray, sr: int, target_sr: int = OUTPUT_SR):
-    """Linear resample. Guarantees pitch is never shifted by a rate mismatch."""
     if samples is None or len(samples) == 0:
         return np.zeros(0, dtype=np.float32), target_sr
     if not sr or sr <= 0 or sr == target_sr:
@@ -103,17 +175,13 @@ def resample_to(samples: np.ndarray, sr: int, target_sr: int = OUTPUT_SR):
 
 
 def normalize_loudness(samples: np.ndarray) -> np.ndarray:
-    """Bring every call-out to the same perceived level, then guard the peak."""
     if samples is None or len(samples) == 0:
         return np.zeros(0, dtype=np.float32)
     x = np.nan_to_num(samples.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
-    # Measure RMS over the parts that actually contain speech.
     active = x[np.abs(x) > 0.005]
     rms = float(np.sqrt(np.mean(np.square(active)))) if active.size else 0.0
     if rms > 1e-6:
         gain = _TARGET_RMS / rms
-        # Cap amplification so silence/hiss is not boosted into a roar, but
-        # allow deep attenuation so a hot take is brought fully back in line.
         gain = float(np.clip(gain, 0.05, 8.0))
         x = x * gain
     peak = float(np.max(np.abs(x))) if x.size else 0.0
@@ -184,7 +252,6 @@ class TTSEngine:
         cfg = cfg or {}
         self.provider = cfg.get("provider", "edge")
         self.speak_digits = bool(cfg.get("speak_digits", True))
-        # Consistency controls (see synthesize / normalize_loudness).
         self.allow_fallback = bool(cfg.get("allow_fallback", True))
         self.normalize = bool(cfg.get("normalize_audio", True))
         self.output_sr = int(cfg.get("output_sample_rate", OUTPUT_SR) or OUTPUT_SR)
@@ -206,10 +273,6 @@ class TTSEngine:
         if self.speak_digits:
             text = verbalize_numbers(text)
 
-        # Silently hopping between three different engines is the single
-        # biggest reason the voice "changed tone" mid-shift: ElevenLabs is a
-        # calm neural voice, Edge is a different neural voice, and pyttsx3 is
-        # a robotic SAPI voice. Operators can now pin the provider.
         if self.allow_fallback:
             order = [self.provider] + [
                 p for p in self._FALLBACK_ORDER if p != self.provider
@@ -221,8 +284,6 @@ class TTSEngine:
         for prov in order:
             try:
                 samples, sr = self._synthesize_with(prov, text)
-                # One sample rate and one loudness for every provider, so the
-                # pitch can never shift and the level never jumps.
                 samples, sr = resample_to(samples, sr, self.output_sr)
                 if self.normalize:
                     samples = normalize_loudness(samples)
@@ -286,7 +347,7 @@ class TTSEngine:
                         await comm.save(tmp.name)
 
                     loop.run_until_complete(_run())
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     err["e"] = e
                 finally:
                     try:
@@ -352,12 +413,6 @@ class TTSEngine:
             )
         voice_id = c.get("voice_id", "21m00Tcm4TlvDq8ikWAM")
 
-        # Voice consistency settings.
-        #   stability 0.5 lets ElevenLabs re-interpret the emotion of every
-        #   request, so the same dispatcher sounded bored on one call and
-        #   frantic on the next. High stability = flat, repeatable delivery.
-        #   style 0 disables exaggeration entirely.
-        #   A fixed seed makes repeated calls render near-identically.
         voice_settings = {
             "stability": float(c.get("stability", 0.85)),
             "similarity_boost": float(c.get("similarity_boost", 0.75)),
@@ -366,12 +421,11 @@ class TTSEngine:
         }
         speed = c.get("speed")
         if speed is not None:
-            # ElevenLabs accepts 0.7 - 1.2; anything else is rejected.
             voice_settings["speed"] = float(np.clip(float(speed), 0.7, 1.2))
 
         payload = {
             "text": text,
-            "model_id": c.get("model_id", "eleven_turbo_v2"),
+            "model_id": c.get("model_id") or "eleven_v4",
             "voice_settings": voice_settings,
         }
         seed = c.get("seed")
@@ -401,6 +455,13 @@ class TTSEngine:
                 "ElevenLabs quota/rate limit reached (429). Character quota is "
                 "likely exhausted for this billing period."
             )
+        if resp.status_code in (400, 422):
+            body_low = (resp.text or "").lower()
+            if "model" in body_low:
+                raise RuntimeError(
+                    f"ElevenLabs rejected model '{payload['model_id']}' ({resp.status_code}). "
+                    "Click 'Fetch Models' or pick another model in Settings > Voice & TTS."
+                )
         resp.raise_for_status()
         return _decode_mp3_bytes(resp.content)
 

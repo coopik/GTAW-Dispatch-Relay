@@ -12,8 +12,8 @@ for _p in (_ROOT, _HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from modules import llm as llm_mod  # noqa: E402
-from modules import mdc_parser  # noqa: E402
+from modules import llm as llm_mod
+from modules import mdc_parser
 
 FIELDS = [
     "lookup", "found", "name", "owner", "plate", "model", "colour", "color",
@@ -42,7 +42,7 @@ def main() -> int:
         print("No such file:", args.html)
         return 1
     try:
-        import bs4  # noqa: F401
+        import bs4
     except Exception:
         print("This needs beautifulsoup4:  pip install beautifulsoup4")
         return 1

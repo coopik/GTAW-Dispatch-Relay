@@ -178,8 +178,6 @@ _PICKER_HINT = re.compile(r"picker|legend|available|template|modal|dropdown|menu
 
 
 def _in_picker(node) -> bool:
-    # The MDC page ships every possible caution code inside its picker markup,
-    # so anything living in that subtree is a menu entry, not a record flag.
     try:
         if node.find_parent(["select", "option", "template", "datalist"]) is not None:
             return True
@@ -209,15 +207,6 @@ def _looks_like_caution(text: str | None) -> bool:
 
 
 def _details_pairs(soup) -> dict:
-    """Pair the profile header labels with their values BY POSITION.
-
-    The header is a two column layout: EVERY label is emitted first, then every
-    value. Walking forward from the "Criminal Points" label therefore lands on
-    the age, which is how a 52 point subject was read out as 18 points.
-
-    Values may be wrapped in a badge (criminal points is a red badge), so the
-    badge text wins when one is present.
-    """
     if soup is None:
         return {}
     try:
@@ -255,10 +244,6 @@ _POPULATE_CHAR_RE = re.compile(r"""d\.char\s*=\s*['\"](\d+)['\"]""")
 _POPULATE_NAME_RE = re.compile(r"""d\.charName\s*=\s*['\"]([^'\"]+)['\"]""")
 _POPULATE_TYPE_RE = re.compile(r"""d\.type\s*=\s*['\"](table\w+)['\"]""")
 
-# The tables worth reading for a code ten, in the order we want to report them.
-# Order matters: these are fetched in sequence and the first few decide what
-# dispatch says. tableWarrantRecord is the ACTIVE warrant table (the page
-# labels it "Arrest Warrants"); tableWarrantRecordOld holds executed ones.
 RECORD_TABLES = [
     "tableCriminalRecord",
     "tableWarrantRecord",
@@ -271,12 +256,6 @@ OLD_WARRANT_TABLE = "tableWarrantRecordOld"
 
 
 def find_populate_targets(html: str) -> dict | None:
-    """Work out how to ask MDC for the record rows the page left empty.
-
-    Every record table on the profile is a serverSide DataTable pointed at
-    /record/populate/<Name>, parameterised with the character id and a table
-    type. Without this call the page contains headers and nothing else.
-    """
     if not html:
         return None
     m = _POPULATE_URL_RE.search(html)
@@ -318,8 +297,6 @@ def _row_cells(row) -> list:
     return out
 
 
-# A warrant that has been executed is HISTORY. Reading it out as an active
-# want gets somebody detained on a dead warrant.
 _ROW_EXECUTED_RE = re.compile(
     r"\b(?:executed|served|cleared|expired|inactive|recalled|quashed|closed|"
     r"withdrawn|dismissed)\b",
@@ -330,7 +307,6 @@ _ROW_STATUSY_RE = re.compile(r"^(?:active|executed|served|pending|closed|paid|"
 
 
 def _warrant_charge(cells: list) -> str:
-    """Pick the charge text out of a warrant row for the readback."""
     best = ""
     for c in cells:
         t = str(c).strip()
@@ -342,7 +318,6 @@ def _warrant_charge(cells: list) -> str:
 
 
 def parse_populate_rows(payload, table_type: str | None = None) -> dict:
-    """Turn a DataTables response into counts we can read over the air."""
     rows = []
     if isinstance(payload, dict):
         rows = payload.get("data") or payload.get("aaData") or []
@@ -444,14 +419,10 @@ def parse_name_result(html: str, selectors: dict | None = None) -> dict:
                         caution_codes.append(t)
             except Exception:
                 pass
-    # There is deliberately no page-text fallback here: the MDC renders the
-    # whole caution-code list on every profile, so scanning the text marked
-    # clean subjects with every flag that exists.
     seen = set()
     caution_codes = [c for c in caution_codes if not (c.lower() in seen or seen.add(c.lower()))]
     caution_codes = [c for c in caution_codes if _looks_like_caution(c)][:6]
 
-    # separately so we don't mislabel a flagged-but-not-wanted subject.
     has_warrants = True if wanted else (False if (name or pairs or caution_codes) else None)
     warrants_txt = _select_text(soup, warrants_sel) if warrants_sel else None
 
@@ -469,8 +440,6 @@ def parse_name_result(html: str, selectors: dict | None = None) -> dict:
                         age = val
             if criminal_points is None:
                 fb = _points_from_pairs(pairs)
-                # The old label walk landed on the age. Never report that as
-                # a points total again.
                 if fb is not None and fb != age:
                     criminal_points = fb
         except Exception:
@@ -552,9 +521,6 @@ def parse_name_result(html: str, selectors: dict | None = None) -> dict:
         "arrests": arrests,
         "felony_count": felony_count,
         "misdemeanor_count": misdemeanor_count,
-        # None = we have not actually read the record tables yet. Only the
-        # populate fetch may turn this into True/False, so nobody ever says
-        # "no criminal history" off the back of an empty page shell.
         "records_available": None,
         "has_arrests": has_arrests,
         "aliases": aliases,

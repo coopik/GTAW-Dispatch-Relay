@@ -6,6 +6,26 @@
 > only be misleading, so they have been removed entirely. 1.4.0 is the first release of the
 > rebuilt app.
 
+## 2.1.0
+
+### Overhauled Local Police Radio Audio Engine
+- Completely rebuilt `modules/radiofx.py` with local SOS narrowband filtering, speaker cabinet EQ, RMS lookahead AGC, active-speech leveling, and soft-knee anti-clipping (`volume`, `filter_strength`, `compression`, `ptt_intensity`, `interference`).
+- Replaced the raw white-noise startup artifact with the bundled PTT key-up tone (without de-key/squelch noise) while preserving clean dispatch alert tones, and added a **Live Preview** bar in **Settings > Radio Audio**.
+
+### LSPD Station 2 Hierarchy, Callsigns & Configurable RDs
+- Rebranded Dispatch Relay copy, prompts, creator credits (`_covxx_`), and callout defaults to LSPD.
+- Updated `modules/divisions.py` and `config.yaml` with configurable Station 2 beat-series routing: **South Central** (`30–39`, RD `23xx`), **West Valley** (`40–49` + `2Q21`, `2Q23`, RD `24xx`), **Vinewood** (`50–59`, RD `25xx`), and **Division Supervisors** (`60`, `70`, `80` across all areas).
+- Preserved multi-letter unit tokens such as `2SL31` verbatim in dispatch text and spaced them cleanly (`two S L three one`) in speech normalization instead of expanding `Sam Lincoln`.
+
+### ElevenLabs v4 Default & TTS Model Dropdowns
+- Set `tts.elevenlabs.model_id` default to **`eleven_v4`**.
+- Added dropdown menus for ElevenLabs, Edge, and Google Cloud voices plus a live **Fetch Models** action in **Settings > Voice & TTS**.
+
+### UI Sharpness, Wallpapers & Instant Page Switching
+- Displayed dashboard wallpapers full-bleed edge-to-edge behind transparent hero text and controls with smooth cubic crossfade transitions.
+- Kept all top-level pages and Settings categories permanently mapped and switched via `.lift()` stacking order so page and category transitions never flash blank or black frames.
+- Fixed the Live Dispatch Feed card spacing issue, added `BETA` and `RISK` badges to **MDC Lookup**, and removed the redundant `"CAD Console"` sidebar text.
+
 ## 1.6.0
 
 A bug-fix and feature release focused on the four things users kept reporting:

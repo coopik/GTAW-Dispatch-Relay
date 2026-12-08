@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 try:
-    import keyboard  # type: ignore
+    import keyboard
 except Exception:
     keyboard = None
 

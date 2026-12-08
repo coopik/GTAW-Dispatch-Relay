@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Shared audio playback for the offline test tools. Speaks exactly the way the
-# app does: TTS -> radio effect -> optional alert tone -> sound device.
 from __future__ import annotations
 
 import os
@@ -24,7 +22,6 @@ def _prepend_alert(cfg: dict, samples, sr: int):
 
 
 def speak_lines(cfg: dict, texts, alert: bool = True) -> int:
-    """Speak each dispatch line out loud. Returns 0 on success."""
     texts = [t for t in texts if t and t.strip()]
     if not texts:
         return 0
@@ -42,7 +39,7 @@ def speak_lines(cfg: dict, texts, alert: bool = True) -> int:
 
     try:
         from modules.llm import spell_plates, strip_ten_codes
-    except Exception:  # pragma: no cover - defensive
+    except Exception:
         def strip_ten_codes(t):
             return t
 
@@ -73,7 +70,7 @@ def speak_lines(cfg: dict, texts, alert: bool = True) -> int:
         queue_obj = getattr(player, "_q", None)
         if queue_obj is not None:
             queue_obj.join()
-        else:  # pragma: no cover - defensive
+        else:
             while player.pending():
                 time.sleep(0.2)
             time.sleep(2.0)

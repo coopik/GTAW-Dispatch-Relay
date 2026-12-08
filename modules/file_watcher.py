@@ -14,19 +14,6 @@ CHAT_LOG_KEY = "chat_log"
 SERVER_FINGERPRINT = "GTA World"
 STORAGE_FILENAME = ".storage"
 
-# --- FiveM -------------------------------------------------------------------
-# GTA World moved from RAGE MP to FiveM. FiveM does NOT store the chat anywhere
-# on disk - the chat lives in the game's local NUI page and is gone the moment
-# the frame is redrawn. The community tool everyone uses (the GTAW Log Parser /
-# "Chat Log Assistant") scrapes that NUI over FiveM's local DevTools port and
-# appends every line it sees to a plain text file. That file is our FiveM input:
-#
-#   %LOCALAPPDATA%\GTAW-Log-Parser-FiveM\current-session.txt
-#
-# UTF-8, one chat message per line as "[HH:mm:ss] text", with an occasional
-# "[DATE: ... | TIME: ...]" header. The assistant EMPTIES it every time FiveM
-# starts a new session - the watcher detects that and resyncs instead of
-# replaying the whole file.
 FIVEM_APP_DIRNAME = "GTAW-Log-Parser-FiveM"
 FIVEM_SESSION_FILENAME = "current-session.txt"
 
@@ -69,6 +56,15 @@ CALL_FIELD_RE = re.compile(
     r"^\*?\s*(?P<label>log\s*number|phone\s*number|location|situation)\s*:", re.I
 )
 ONE_LINE_CALL_RE = re.compile(r"^(?:911|311)\s*\|", re.I)
+ALARM_START_RE = re.compile(
+    r"(?:security\s*(?:firm|company|services?|systems?)|alarm\s+(?:was\s+)?(?:set|went)\s+off|"
+    r"vehicle\s+alarm)",
+    re.I,
+)
+ALARM_CONT_RE = re.compile(
+    r"^\s*(?:closest\s+street|last\s+(?:known\s+)?(?:location|seen)|location|street|address|model|plate)\s*[:\-]",
+    re.I,
+)
 
 CALLSIGN_RE = re.compile(r"\b(\d{1,2}[A-Za-z]{1,5}\d{1,3})\b")
 
@@ -88,7 +84,7 @@ class ParsedMessage:
     target: str = ""
     lines: list = field(default_factory=list)
 
-    def __str__(self) -> str:  # pragma: no cover - display helper
+    def __str__(self) -> str:
         who = self.sender or "-"
         chan = self.channel
         if self.radio_channel:
@@ -287,7 +283,6 @@ def autodetect_storage_path(fingerprint: str = SERVER_FINGERPRINT) -> str:
 
 
 def fivem_candidates() -> list:
-    """Everywhere the FiveM Chat Log Assistant might keep its session file."""
     out = []
     env = os.environ.get("GTAW_FIVEM_LOG")
     if env:
@@ -314,7 +309,6 @@ def fivem_candidates() -> list:
 
 
 def autodetect_fivem_path() -> str:
-    """Newest existing Chat Log Assistant session file, or ""."""
     best, best_mtime = "", -1.0
     for path in fivem_candidates():
         try:
@@ -329,7 +323,6 @@ def autodetect_fivem_path() -> str:
 
 
 def expected_fivem_path() -> str:
-    """Where the assistant WILL write, even if it has not run yet."""
     env = os.environ.get("GTAW_FIVEM_LOG")
     if env:
         return env
@@ -338,7 +331,6 @@ def expected_fivem_path() -> str:
 
 
 def autodetect_chat_path(fingerprint: str = SERVER_FINGERPRINT, source: str = "auto") -> str:
-    """FiveM first (GTA World lives there now), RAGE MP as a fallback."""
     src = str(source or "auto").strip().lower()
     if src == "fivem":
         return autodetect_fivem_path()
@@ -348,7 +340,6 @@ def autodetect_chat_path(fingerprint: str = SERVER_FINGERPRINT, source: str = "a
 
 
 def looks_like_storage(path: str) -> bool:
-    """True for a RAGE MP JSON .storage file, False for a plain text log."""
     if os.path.basename(path or "").lower() == STORAGE_FILENAME:
         return True
     try:
@@ -373,7 +364,6 @@ class StorageReadError(Exception):
 
 def read_storage_lines(path: str, encoding: str = "utf-8", attempts: int = 5,
                        delay: float = 0.15) -> list:
-    """RAGE MP: the chat is a JSON string under the "chat_log" key."""
     last_err = None
     for attempt in range(max(1, int(attempts))):
         try:
@@ -397,7 +387,6 @@ def read_storage_lines(path: str, encoding: str = "utf-8", attempts: int = 5,
 
 def read_session_lines(path: str, encoding: str = "utf-8", attempts: int = 5,
                        delay: float = 0.15) -> list:
-    """FiveM: the Chat Log Assistant session file is plain text, one line each."""
     last_err = None
     for attempt in range(max(1, int(attempts))):
         try:
@@ -413,7 +402,6 @@ def read_session_lines(path: str, encoding: str = "utf-8", attempts: int = 5,
 
 def read_chat_lines(path: str, encoding: str = "utf-8", attempts: int = 5,
                     delay: float = 0.15) -> list:
-    """Read whichever kind of chat log this is - FiveM text or RAGE MP JSON."""
     if looks_like_storage(path):
         return read_storage_lines(path, encoding=encoding, attempts=attempts, delay=delay)
     return read_session_lines(path, encoding=encoding, attempts=attempts, delay=delay)
@@ -450,9 +438,6 @@ class ChatLogDiffer:
         if snapshot == prev:
             return []
         if not prev:
-            # The baseline was an empty file. FiveM's Chat Log Assistant creates
-            # and empties its session file at the start of every session, so
-            # everything here is genuinely new chat - not a backlog to skip.
             self._prev = list(snapshot)
             return list(snapshot)
         tried = set()
@@ -475,12 +460,14 @@ class CallBlockAssembler:
         self.stale_after = float(stale_after)
         self._buf = []
         self._started = 0.0
+        self._mode = "call"
 
     def _flush(self) -> list:
         if not self._buf:
             return []
         frame, self._buf = self._buf, []
         self._started = 0.0
+        self._mode = "call"
         return [frame]
 
     def feed(self, line: str) -> list:
@@ -490,21 +477,36 @@ class CallBlockAssembler:
             frames.extend(self._flush())
             self._buf = [line]
             self._started = time.time()
+            self._mode = "call"
             return frames
         if self._buf:
-            m = CALL_FIELD_RE.match(body)
-            if m:
-                self._buf.append(line)
-                label = m.group("label").strip().lower()
-                if label == "situation" or len(self._buf) >= MAX_CALL_BLOCK_LINES:
-                    frames.extend(self._flush())
-                return frames
-            frames.extend(self._flush())
+            if self._mode == "alarm":
+                if ALARM_CONT_RE.match(body):
+                    self._buf[0] = self._buf[0].rstrip() + " " + body.strip()
+                    if re.search(r"\bclosest\s+street\b", body, re.I):
+                        frames.extend(self._flush())
+                    return frames
+                frames.extend(self._flush())
+            else:
+                m = CALL_FIELD_RE.match(body)
+                if m:
+                    self._buf.append(line)
+                    label = m.group("label").strip().lower()
+                    if label == "situation" or len(self._buf) >= MAX_CALL_BLOCK_LINES:
+                        frames.extend(self._flush())
+                    return frames
+                frames.extend(self._flush())
+        if ALARM_START_RE.search(body) and not re.search(r"\bclosest\s+street\b", body, re.I):
+            self._buf = [line]
+            self._started = time.time()
+            self._mode = "alarm"
+            return frames
         frames.append([line])
         return frames
 
     def flush_stale(self) -> list:
-        if self._buf and self._started and (time.time() - self._started) > self.stale_after:
+        limit = 0.6 if self._mode == "alarm" else self.stale_after
+        if self._buf and self._started and (time.time() - self._started) > limit:
             return self._flush()
         return []
 
@@ -676,8 +678,6 @@ class FileWatcher:
         self._last_sig = sig
         size = sig[1]
         if self._last_size is not None and size < self._last_size:
-            # The assistant empties the file when FiveM starts a new session.
-            # Resync instead of replaying the whole thing as "new" chat.
             self._differ.reset()
             self._log("Chat log was cleared (new FiveM session) - resyncing.")
         self._last_size = size
@@ -719,5 +719,5 @@ class FileWatcher:
                 self._drain_file()
                 for frame in self._assembler.flush_stale():
                     self._emit(frame)
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 self._note_error(str(exc))

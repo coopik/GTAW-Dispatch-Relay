@@ -5,24 +5,24 @@ import time
 from collections import OrderedDict, deque
 from difflib import SequenceMatcher
 
-try:  # channel detection reuses the real chat parser
+try:
     from modules import file_watcher as _fw
-except Exception:  # pragma: no cover - script/frozen import styles
+except Exception:
     try:
         from . import file_watcher as _fw
     except Exception:
         _fw = None
 
-# San Andreas gazetteer + vehicle model list. Both are used to keep a vehicle
-# MODEL from ever being announced as a LOCATION.
 try:
     from modules.geo import is_known_place as geo_is_known_place
     from modules.vehicles import find_model as find_vehicle_model
+    from modules.vehicles import format_vehicle_name
     from modules.vehicles import is_vehicle_model
-except Exception:  # pragma: no cover - script/frozen import styles
+except Exception:
     try:
         from .geo import is_known_place as geo_is_known_place
         from .vehicles import find_model as find_vehicle_model
+        from .vehicles import format_vehicle_name
         from .vehicles import is_vehicle_model
     except Exception:
         def geo_is_known_place(_text):
@@ -31,33 +31,28 @@ except Exception:  # pragma: no cover - script/frozen import styles
         def find_vehicle_model(_text):
             return None
 
+        def format_vehicle_name(text):
+            return text
+
         def is_vehicle_model(_text):
             return False
 
-# Radio intent reader. This is what lets a transmission count as unit traffic
-# when it describes a real incident or asks for help in plain language, with no
-# code word anywhere in it ("active brawl at Hawick's, roll backup").
 try:
     from modules.intent import analyze as radio_intent
-except Exception:  # pragma: no cover - script/frozen import styles
+except Exception:
     try:
         from .intent import analyze as radio_intent
     except Exception:
         radio_intent = None
 
-# Live capture reads the game's own chat box, which prefixes lines with the
-# channel: "(pm) Connor Myer: ...", "(radio:BASE) Connor Myer: ...".
 _HUD_CHANNEL_RE = re.compile(
     r"^\(\s*(?P<chan>[A-Za-z][A-Za-z0-9 _-]{0,18}?)\s*(?::[^)]*)?\)\s*"
 )
 _LEAD_TS_RE = re.compile(r"^\[\d{1,2}:\d{2}:\d{2}\]\s*")
-# "Connor Myer says [radio]: ..." is radio even without the [S: | CH:] prefix.
 _RADIO_TAG_RE = re.compile(
     r"\bsays\s*\[[^\]]*\b(?:radio|dispatch|hq|air)\b", re.I
 )
 
-# Channels that are never radio traffic. Anything NOT listed here is still
-# read, so an unfamiliar channel name can never silence the app.
 DEFAULT_IGNORED_CHANNELS = (
     "pm", "dm", "whisper", "w", "ooc", "b", "looc", "global", "ame", "ado",
     "me", "do", "local", "say", "shout", "s", "low", "megaphone", "phone",
@@ -125,16 +120,11 @@ _RADIO_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-# K9 units never fit the numeric "1-Adam-12" shape. Chat spells them "K9-1",
-# "K9 one", "Canine 1", "K9 CH4" and, for supervisors, "R30K9". None of those
-# matched before, so canine traffic was silently dropped.
 _K9_WORD = r"(?:k[- ]?9|canine)"
 _NUM_WORD = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
 )
-# Order matters: the most specific shapes must come first, or a prefix like
-# "R30" would match before "R30K9" is ever considered.
 _CALLSIGN_CORE = (
     r"[A-Za-z]{1,3}[- ]?[0-9]{2,3}[- ]?" + _K9_WORD + r"|"
     r"[0-9]{1,2}[- ]?[A-Za-z]{1,4}[- ]?" + _K9_WORD + r"|"
@@ -146,17 +136,12 @@ _CALLSIGN_CORE = (
 _CALLSIGN_RE = re.compile(r"^\s*(" + _CALLSIGN_CORE + r")\b", re.I)
 
 _CODE_SIX_RE = re.compile(r"code\s*six|code\s*6\b", re.I)
-# Requesting BACKUP is a Code 3 (emergency) response; asking for an ADDITIONAL
-# unit is a routine Code 2. Both remain code sixes - dispatch marks the unit out
-# AND puts the request on the air in the same transmission.
 _CODE_SIX_BACKUP_RE = re.compile(
     r"\bback[- ]?up\b|need(?:s|ing)?\s+(?:immediate\s+)?(?:help|assistance)|"
     r"requesting\s+(?:immediate\s+)?assistance|\bcover unit\b|\ba cover\b|"
     r"\bcode\s*3\b|\bexpedite\b",
     re.I,
 )
-# An emergency volunteered inside a code six ("I have got a body on the
-# ground") has to escalate that same transmission to Code 3.
 _CODE_SIX_EMERGENCY_RE = re.compile(
     r"body on the ground|body in the|man down|woman down|person down|"
     r"unresponsive|not breathing|no pulse|\bdoa\b|\bgsw\b|gunshot|"
@@ -166,8 +151,6 @@ _CODE_SIX_EMERGENCY_RE = re.compile(
     r"ambulance|\bems\b|rescue ambulance",
     re.I,
 )
-# These are separate emergencies in their own right rather than a code six with
-# a detail attached, so they keep going out through the normal radio path.
 _CODE_SIX_HANDOFF_RE = re.compile(
     r"shots fired|officer (?:down|needs|in distress|in trouble)|in pursuit|"
     r"foot pursuit|vehicle pursuit|\b998\b|\b999\b|11[- ]?99",
@@ -179,16 +162,12 @@ _CODE_SIX_LOC_RE = re.compile(
     r"\bregistration\b|\breg\b|\bi have\b|\bi've\b|\bwe have\b|\bwe've\b|$)",
     re.I,
 )
-# A code six that also asks for another unit stays a code six: dispatch marks
-# the unit out AND puts the request on the air in the same transmission.
 _CODE_SIX_NEEDS_RE = re.compile(
     r"\b(?:additionals?|additional units?|another unit|one more unit|"
     r"more units?|second unit|extra unit|units? to assist|"
     r"supervisor|air ?unit|air ?ship)\b",
     re.I,
 )
-# A spoken location ends where the sentence does; everything after that is the
-# rest of the transmission and must never be echoed back as an address.
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[A-Za-z0-9)\"'])\s*[.!?;]+\s+")
 _LOC_STOP_RE = re.compile(
     r"\b(?:i have|i've|we have|we've|i am|i'm|we are|we're|there is|there's|"
@@ -229,7 +208,6 @@ _CODE_SIX_DETAIL_RE = re.compile(
 )
 
 _CODE_SEVEN_RE = re.compile(r"code\s*(?:seven|7)\b", re.I)
-# phrasings so ordinary uses of the word "clear" (e.g. "clear the area") do not
 _CLEAR_RE = re.compile(
     r"(?:show\s*me\s*clear\b|showing\s*(?:me\s*)?clear\b|"
     r"(?:i'?m|im|we'?re|were)?\s*clear(?:ing|ed)?\b|"
@@ -299,20 +277,17 @@ _OUT_STATUS_RE = re.compile(
 )
 _ALARM_RE = re.compile(
     r"\b(?:silent|audible|burglar(?:y)?|commercial|residential|business|property|"
-    r"vehicle|car|auto|motorcycle|fire|hold\s?-?up|robbery)\s+alarm\b|"
-    r"\balarm\s+(?:activation|call|going\s+off|tripped|sounding|drop)\b|"
+    r"vehicle|car|auto|motorcycle|fire|hold\s?-?up|robbery|duress)\s+alarm\b|"
+    r"\balarm\s+(?:activation|call|going\s+off|tripped|sounding|drop|was\s+set\s+off|set\s+off)\b|"
     r"\b(?:activated|tripped)\s+alarm\b",
     re.I,
 )
 _ALARM_KIND_RE = re.compile(
     r"\b(silent|audible|burglary|burglar|commercial|residential|business|property|"
-    r"vehicle|car|auto|motorcycle|fire|hold\s?-?up|robbery)\b",
+    r"vehicle|car|auto|motorcycle|fire|hold\s?-?up|robbery|duress)\b",
     re.I,
 )
 
-# A vehicle alarm is not unit radio traffic: a security firm posts it in chat
-# with the model and where the vehicle was last seen. Opt-in, because most
-# operators do not want every car alarm in the city read out.
 _VEHICLE_KINDS = {"vehicle", "car", "auto", "motorcycle"}
 _VEHICLE_ALARM_RE = re.compile(r"\b(?:vehicle|car|auto|motorcycle)\b", re.I)
 _SECURITY_FIRM_RE = re.compile(
@@ -320,42 +295,62 @@ _SECURITY_FIRM_RE = re.compile(
     r"monitoring|response|centre|center|dispatch)\b",
     re.I,
 )
-_VEHICLE_MODEL_RE = re.compile(
-    r"\b(?:model|make|vehicle)\s*[:\-]\s*(?P<model>[\w][\w' -]{2,32})"
-    r"|\balarm\s+(?:went\s+off|activation|activated|triggered|tripped)\s+"
-    r"(?:on|for)\s+(?:a|an)?\s*(?P<model2>[\w][\w' -]{2,32})"
-    r"|\b(?:on|for)\s+(?:a|an)\s+(?P<model3>[\w][\w' -]{2,32}?)"
-    r"(?=[,.;]|\s+last\b|\s+at\b|$)",
+_MODEL_FIELD_STOP = (
+    r"(?=\s*(?:[,.;|\n]|"
+    r"\b(?:closest\s+street|last\s+(?:known\s+)?(?:location|seen|position)|"
+    r"location|address|street|area|district|plate|licen[cs]e|tag|reg|color|colour|owner)\b\s*[:\-]?|"
+    r"\b[A-Za-z][A-Za-z ]{1,18}\s*:|$))"
+)
+_EXPLICIT_MODEL_RE = re.compile(
+    r"\b(?:vehicle\s+model|model|make|vehicle)\s*[:\-]\s*(?P<model>[A-Za-z0-9][A-Za-z0-9 '\-]{1,32}?)"
+    + _MODEL_FIELD_STOP,
     re.I,
+)
+_VEHICLE_MODEL_RE = re.compile(
+    r"\balarm\s+(?:went\s+off|was\s+set\s+off|set\s+off|activation|activated|triggered|tripped)\s+"
+    r"(?:on|for)\s+(?:a|an)?\s*(?P<model2>[A-Za-z0-9][A-Za-z0-9 '\-]{1,32}?)"
+    + _MODEL_FIELD_STOP
+    + r"|\b(?:on|for)\s+(?:a|an)\s+(?P<model3>[A-Za-z0-9][A-Za-z0-9 '\-]{1,32}?)"
+    + _MODEL_FIELD_STOP,
+    re.I,
+)
+_ALARM_FIELD_STOP = (
+    r"(?=\s*(?:[.;|\n]|"
+    r"\b(?:model|make|vehicle|plate|licen[cs]e|tag|color|colour|owner)\b\s*[:\-]|$))"
 )
 _LAST_LOCATION_RE = re.compile(
     r"\blast\s+(?:known\s+)?(?:location|seen|position)\b\s*"
-    r"(?:was\s+|at\s+|near\s+|:\s*|-\s*)?(?P<loc>[^.;|]{3,60})",
+    r"(?:was\s+|at\s+|near\s+|:\s*|-\s*)?(?P<loc>[^.;|\n]{3,64}?)"
+    + _ALARM_FIELD_STOP,
     re.I,
 )
 
-# The authoritative location in a security firm vehicle alarm. In game the
-# broadcast reads:
-#   "Security Firm: vehicle alarm was set off on <area> closest street: <street>"
-# "closest street" is ALWAYS a real street, so it wins over everything else.
 _CLOSEST_STREET_RE = re.compile(
     r"\bclosest\s+street\s*(?:is\s+|was\s+|:\s*|-\s*|\s+)"
-    r"(?P<loc>[^.;|\n]{3,60})",
+    r"(?P<loc>[^.;|\n]{3,64}?)"
+    + _ALARM_FIELD_STOP,
     re.I,
 )
-# Secondary: the area named right after "set off on".
+_ALARM_LOCATION_FIELD_RE = re.compile(
+    r"\b(?:location|address|street)\s*[:\-]\s*(?P<loc>[^.;|\n]{3,64}?)"
+    + _ALARM_FIELD_STOP,
+    re.I,
+)
 _SET_OFF_ON_RE = re.compile(
     r"\balarm\s+(?:was\s+)?(?:set|went)\s+off\s+(?:on|at|in|near)\s+"
     r"(?P<loc>[^.;|\n]{3,60}?)"
-    r"(?=\s*(?:,|\.|;|\bclosest\b|\blast\b|$))",
+    r"(?=\s*(?:,|\.|;|\||\bclosest\b|\blast\b|\bmodel\b|\bvehicle\b|$))",
     re.I,
 )
-# Trailing junk that is never part of a street name.
 _LOC_TAIL_JUNK_RE = re.compile(
     r"(?i)\s*\b(?:closest\s+street.*|last\s+(?:known\s+)?(?:location|seen).*|"
+    r"model\s*[:\-].*|vehicle\s*[:\-].*|plate\s*[:\-].*|"
     r"please\s+respond.*|any\s+unit.*|code\s*\d+.*)$"
 )
-# Wording that closes an alarm call instead of opening one.
+_ALARM_CONT_LINE_RE = re.compile(
+    r"^\s*(?:closest\s+street|last\s+(?:known\s+)?(?:location|seen)|location|address|street|model|plate)\s*[:\-]",
+    re.I,
+)
 _ALARM_CLOSE_RE = re.compile(
     r"\bcode\s*(?:4|four)\b|\bunfounded\b|\bfalse\s+alarm\b|\bno\s+signs?\b|"
     r"\bnothing\s+(?:showing|here|found|further)\b|\ball\s+clear\b|"
@@ -464,8 +459,6 @@ class Flagger:
         self.out_status_scope = str(out_cfg.get("scope", "own")).lower()
         alarm_cfg = cfg.get("alarms", {}) or {}
         self.alarm_enabled = bool(alarm_cfg.get("enabled", True))
-        # Strict mode: honour 'scope: own' literally, even with no call signs
-        # configured (which means nothing gets flagged - that is the point).
         self.require_callsigns = bool(cfg.get("require_callsigns", False))
         self.callsign_fallback_hits = 0
         self.vehicle_alarm_enabled = bool(alarm_cfg.get("vehicle", False))
@@ -489,10 +482,7 @@ class Flagger:
             if str(c).strip() and self._norm_callsign(c)
         ]
         self._own_callsign_set = frozenset(self.own_callsigns)
-        # Empty = not configured; see _scope_allows.
         self.callsigns_unset = not self.own_callsigns
-        # Set to True the first time an 'own' scope had to refuse because no
-        # call signs are configured. The UI reads this to prompt the operator.
         self.needs_callsigns = False
         self.skip_names = [
             str(n).strip().lower()
@@ -501,7 +491,6 @@ class Flagger:
         ]
         self.stability_frames = max(1, int(cfg.get("stability_frames") or 1))
         self._frame_counts: dict = {}
-        # Per-line marker used by _scope_allows / process.
         self._scope_refusal = False
 
     @classmethod
@@ -528,8 +517,6 @@ class Flagger:
         match = None
         if key in store:
             match = key
-        # Short keys such as "25t15 clear" are ~85% similar to another unit's
-        # "25m14 clear", so fuzzy matching is only safe on longer lines.
         elif fuzzy and len(key) >= 24:
             for prev in store:
                 if SequenceMatcher(None, key, prev).ratio() >= self.fuzzy_threshold:
@@ -561,8 +548,6 @@ class Flagger:
         return self._seen_lookup(self._seen, key, fuzzy=True)
 
     def _is_new_status(self, line: str) -> bool:
-        # Status calls repeat verbatim all shift, so they get an exact-match
-        # store with a short time window instead of the fuzzy content filter.
         key = self._normalize(line)
         if not key:
             return False
@@ -635,11 +620,6 @@ class Flagger:
         return False
 
     def channel_of(self, line: str) -> str:
-        """Which chat channel a line came from: radio, pm, ooc, local...
-
-        Returns "unknown" when we cannot tell, and unknown is always allowed -
-        guessing wrong must never stop the app answering the radio.
-        """
         text = _LEAD_TS_RE.sub("", (line or "").strip())
         if not text:
             return "unknown"
@@ -787,14 +767,12 @@ class Flagger:
             for n in self.skip_names
         )
 
-    # LAPD phonetic letters used inside call signs. "1-Adam-12", "1 Adam 12",
-    # "1A12" and "1adam12" are the SAME unit, so they must normalise the same.
     _PHONETIC_LETTERS = {
         "adam": "a", "boy": "b", "charles": "c", "charlie": "c", "david": "d",
         "edward": "e", "frank": "f", "george": "g", "henry": "h", "ida": "i",
         "john": "j", "king": "k", "lincoln": "l", "mary": "m", "nora": "n",
         "ocean": "o", "paul": "p", "queen": "q", "robert": "r", "sam": "s",
-        "tom": "t", "union": "u", "victor": "v", "william": "w", "xray": "x",
+        "supervisor": "s", "tom": "t", "union": "u", "victor": "v", "william": "w", "xray": "x",
         "young": "y", "zebra": "z", "lima": "l", "tango": "t", "alpha": "a",
         "bravo": "b", "delta": "d", "echo": "e", "foxtrot": "f", "golf": "g",
         "hotel": "h", "india": "i", "juliet": "j", "kilo": "k", "mike": "m",
@@ -813,21 +791,15 @@ class Flagger:
 
     @classmethod
     def _norm_callsign(cls, value: str) -> str:
-        """Canonical call sign key: '1-Adam-12' -> '1a12', 'K9 one' -> 'k91'."""
         raw = str(value or "").lower()
-        # Fold every canine spelling onto one key so "K9-1", "K9 one",
-        # "Canine 1" and "K9 CH1" all compare equal.
         raw = re.sub(r"\bcanine\b", "k9", raw)
         raw = re.sub(r"\bk[- ]9", "k9", raw)
         raw = re.sub(r"\bch(?:annel)?[- ]?(?=\d)", "", raw)
-        # Number words must be folded to digits BEFORE the phonetic pass, or
-        # "one" survives as text and 'K9 one' never equals 'K9-1'.
         raw = re.sub(
             r"[a-z]+",
             lambda m: cls._NUMBER_WORDS.get(m.group(0), m.group(0)),
             raw,
         )
-        # Expand phonetic words to their letter before stripping separators.
         raw = re.sub(
             r"[a-z]+",
             lambda m: cls._PHONETIC_LETTERS.get(m.group(0), m.group(0)),
@@ -836,44 +808,26 @@ class Flagger:
         return re.sub(r"[^a-z0-9]", "", raw)
 
     def _match_own_callsign(self, callsign: str) -> bool:
-        """
-        EXACT ownership test.
-
-        Historically this returned True for every unit when no call signs were
-        configured, which is why 'scope: own' still announced everybody else's
-        code six. Ownership is now a strict, whole-call-sign comparison and an
-        empty list simply owns nothing - see _scope_allows for how that is
-        surfaced to the operator.
-        """
         n = self._norm_callsign(callsign)
         if not n or not self.own_callsigns:
             return False
         return n in self._own_callsign_set
 
     def _scope_allows(self, scope: str, callsign: str | None) -> bool:
-        """
-        Single gate for every 'own' vs 'all' feature.
-
-        scope == 'all'  -> answer every unit.
-        scope == 'own'  -> answer ONLY the configured call signs. If none are
-                           configured we answer nothing and raise a one-time
-                           warning, because silently answering everybody is the
-                           exact bug operators reported.
-        """
         if str(scope).lower() != "own":
             return True
         if not self.own_callsigns:
-            self.callsign_fallback_hits += 1
-            self.needs_callsigns = True
-            self._scope_refusal = True
-            return False
+            if self.require_callsigns:
+                self.callsign_fallback_hits += 1
+                self.needs_callsigns = True
+                self._scope_refusal = True
+                return False
+            return True
         if not callsign:
             self._scope_refusal = True
             return False
         if self._match_own_callsign(callsign):
             return True
-        # Another unit's traffic. Remember the refusal so the generic radio
-        # fallback cannot pick this same line up again.
         self._scope_refusal = True
         return False
 
@@ -954,8 +908,6 @@ class Flagger:
             return None
         if _CODE_SIX_HANDOFF_RE.search(body):
             return None
-        # Backup is a Code 3 request; an additional unit is a routine Code 2.
-        # An emergency mentioned mid-transmission escalates the whole code six.
         if _CODE_SIX_BACKUP_RE.search(body):
             needs, priority = "backup", True
         elif _CODE_SIX_NEEDS_RE.search(body):
@@ -1049,13 +1001,10 @@ class Flagger:
         body = self._strip_speaker_meta(line)
         if not body:
             return None
-        # Don't collide with code six / seven; those have their own handlers.
         if _CODE_SIX_RE.search(body) or _CODE_SEVEN_RE.search(body):
             return None
         if _CLEAR_NEG_RE.search(body):
             return None
-        # Only an explicit self-report survives a question or a request for
-        # another unit: "any available canine?" is asking, not clearing.
         if not _CLEAR_SELF_RE.search(body) and _CLEAR_ASK_RE.search(body):
             return None
         start_of_watch = False
@@ -1215,36 +1164,54 @@ class Flagger:
         }
 
     @staticmethod
-    def _alarm_model(body: str):
-        """Pull the vehicle model out of a security firm broadcast."""
+    def _extract_raw_model(body: str) -> str | None:
         body = body or ""
-        # A known model name anywhere in the line is the most reliable signal.
-        known = find_vehicle_model(body)
+        m_exp = _EXPLICIT_MODEL_RE.search(body)
+        if m_exp:
+            val = re.sub(r"\s+", " ", (m_exp.group("model") or "")).strip(" ,.;:-")
+            val = _LOC_TAIL_JUNK_RE.sub("", val).strip(" ,.;:-")
+            if val and val.lower() not in ("vehicle", "car", "auto", "alarm", "unknown", "none"):
+                if not (geo_is_known_place(val) and not is_vehicle_model(val)):
+                    if 2 <= len(val) <= 34:
+                        return val
+
+        scrubbed = _CLOSEST_STREET_RE.sub(" ", body)
+        scrubbed = _ALARM_LOCATION_FIELD_RE.sub(" ", scrubbed)
+        scrubbed = _LAST_LOCATION_RE.sub(" ", scrubbed)
+
+        known = find_vehicle_model(scrubbed)
         if known:
             return known
-        m = _VEHICLE_MODEL_RE.search(body)
+
+        m = _VEHICLE_MODEL_RE.search(scrubbed)
         if not m:
             return None
-        for key in ("model", "model2", "model3"):
+        for key in ("model2", "model3"):
             try:
                 val = m.group(key)
             except Exception:
                 val = None
             if not val:
                 continue
-            val = re.sub(r"\s+", " ", val).strip(" ,.;-")
-            if val.lower() in ("vehicle", "car", "auto", "alarm"):
+            val = re.sub(r"\s+", " ", val).strip(" ,.;:-")
+            val = _LOC_TAIL_JUNK_RE.sub("", val).strip(" ,.;:-")
+            if val.lower() in ("vehicle", "car", "auto", "alarm", "unknown", "none"):
                 continue
-            # Never report a real street as the model.
             if geo_is_known_place(val) and not is_vehicle_model(val):
                 continue
-            if 2 < len(val) <= 34:
+            if 2 <= len(val) <= 34:
                 return val
         return None
 
+    @classmethod
+    def _alarm_model(cls, body: str) -> str | None:
+        raw = cls._extract_raw_model(body)
+        if not raw:
+            return None
+        return format_vehicle_name(raw) or raw
+
     @staticmethod
-    def _clean_alarm_location(value):
-        """Tidy a captured location and reject anything that is not a place."""
+    def _clean_alarm_location(value, raw_model: str | None = None):
         if not value:
             return None
         val = _LOC_TAIL_JUNK_RE.sub("", str(value))
@@ -1252,30 +1219,24 @@ class Flagger:
         val = re.sub(r"\s+", " ", val).strip(" ,.;:-")
         if len(re.sub(r"[^A-Za-z0-9]", "", val)) < 3:
             return None
-        # THE core fix: a vehicle model is not a location.
+        if raw_model:
+            rm_norm = re.sub(r"[^a-z0-9]", "", raw_model.lower())
+            v_norm = re.sub(r"[^a-z0-9]", "", val.lower())
+            if rm_norm and (v_norm == rm_norm or v_norm.startswith(rm_norm)):
+                if not geo_is_known_place(val):
+                    return None
         if is_vehicle_model(val):
             return None
         return val
 
-    def _vehicle_alarm_location(self, body: str):
-        """
-        Resolve the location of a security firm vehicle alarm.
-
-        Priority order, strongest evidence first:
-          1. "closest street: <x>"   - always a real street
-          2. "set off on <x>"        - the area, if it is not a model
-          3. "last seen at <x>"      - legacy wording
-        Every candidate is validated against the GTA V gazetteer and rejected
-        outright if it is a vehicle model, which is what used to leak through
-        and produce "location Tavros".
-        """
+    def _vehicle_alarm_location(self, body: str, raw_model: str | None = None):
+        clean_body = _EXPLICIT_MODEL_RE.sub(" ", body or "")
         candidates = []
-        for rx in (_CLOSEST_STREET_RE, _SET_OFF_ON_RE, _LAST_LOCATION_RE):
-            mm = rx.search(body)
+        for rx in (_CLOSEST_STREET_RE, _ALARM_LOCATION_FIELD_RE, _LAST_LOCATION_RE, _SET_OFF_ON_RE):
+            mm = rx.search(clean_body)
             if mm:
-                candidates.append(self._clean_alarm_location(mm.group("loc")))
+                candidates.append(self._clean_alarm_location(mm.group("loc"), raw_model=raw_model))
 
-        # Prefer a candidate the gazetteer recognises.
         for cand in candidates:
             if cand and geo_is_known_place(cand):
                 return cand
@@ -1296,41 +1257,55 @@ class Flagger:
         if _ALARM_CLOSE_RE.search(body) or _ALARM_PAST_RE.search(body):
             return None
         kind = "property"
-        mk = _ALARM_KIND_RE.search(body)
-        if mk:
-            kind = re.sub(r"\s+", "", mk.group(1).lower()).replace("-", "")
-            kind = {"burglar": "burglary", "holdup": "hold-up"}.get(kind, kind)
+        m_hi = re.search(r"\b(hold\s?-?up|robbery|duress|fire)\b", body, re.I)
+        if m_hi:
+            kind = re.sub(r"\s+", "", m_hi.group(1).lower()).replace("-", "")
+            kind = {"holdup": "hold-up"}.get(kind, kind)
+        else:
+            mk = _ALARM_KIND_RE.search(body)
+            if mk:
+                kind = re.sub(r"\s+", "", mk.group(1).lower()).replace("-", "")
+                kind = {"burglar": "burglary", "holdup": "hold-up"}.get(kind, kind)
+        is_security_firm = bool(_SECURITY_FIRM_RE.search(body))
         is_vehicle = kind in _VEHICLE_KINDS or (
-            bool(_VEHICLE_ALARM_RE.search(body)) and bool(_SECURITY_FIRM_RE.search(body))
+            bool(_VEHICLE_ALARM_RE.search(body)) and is_security_firm
         )
         model = None
+        raw_model = None
         if is_vehicle:
             if not self.vehicle_alarm_enabled:
+                self._scope_refusal = True
                 return None
             kind = "vehicle"
-            model = self._alarm_model(body)
-        if is_vehicle:
-            # Dedicated path: never let the model become the location.
-            location = self._vehicle_alarm_location(body)
+            raw_model = self._extract_raw_model(body)
+            model = format_vehicle_name(raw_model) if raw_model else None
+
+        if is_vehicle or is_security_firm:
+            location = self._vehicle_alarm_location(body, raw_model=raw_model)
             if not location:
-                fallback = self._trailing_location(body, m.end()) or \
-                    self._trailing_location(body)
-                location = self._clean_alarm_location(fallback)
+                stripped = _EXPLICIT_MODEL_RE.sub(" ", body)
+                fallback = self._trailing_location(stripped, min(m.end(), len(stripped))) or \
+                    self._trailing_location(stripped)
+                location = self._clean_alarm_location(fallback, raw_model=raw_model)
         else:
             location = self._trailing_location(body, m.end())
             if not location:
                 location = self._trailing_location(body)
-        callsign = self._line_callsign(body)
+
+        callsign = None if is_security_firm else self._line_callsign(body)
         if not location and callsign and not is_vehicle:
             return None
         if not self._is_new(body):
             return None
+        is_priority = kind in ("hold-up", "robbery", "duress", "fire")
         return {
             "type": "alarm",
             "alarm": kind,
             "model": model,
+            "raw_model": raw_model,
             "callsign": callsign,
             "location": location,
+            "priority": is_priority,
             "raw": body,
         }
 
@@ -1414,7 +1389,6 @@ class Flagger:
             if not mm:
                 continue
             raw_target = self._mdc_target(mm).strip(" .,-")
-            # Prefer the captured token when it's plate-shaped; otherwise scan
             candidate = raw_target if self._looks_like_plate(raw_target) else self._scan_plate(body, callsign)
             if not self._looks_like_plate(candidate):
                 continue
@@ -1455,7 +1429,23 @@ class Flagger:
         self._frame_counts = counts
         return out
 
+    @staticmethod
+    def _merge_wrapped_alarms(lines: list[str]) -> list[str]:
+        merged: list[str] = []
+        for raw in lines:
+            ln = str(raw or "")
+            if (
+                merged
+                and _ALARM_CONT_LINE_RE.match(ln)
+                and (_SECURITY_FIRM_RE.search(merged[-1]) or _ALARM_RE.search(merged[-1]))
+            ):
+                merged[-1] = merged[-1].rstrip() + " " + ln.strip()
+            else:
+                merged.append(ln)
+        return merged
+
     def process(self, lines: list[str]) -> list[dict]:
+        lines = self._merge_wrapped_alarms(lines)
         flags: list[dict] = []
         call = self._parse_call_block(lines)
         if call is not None:
@@ -1466,10 +1456,7 @@ class Flagger:
                 flags.append(call)
 
         for line in self._stabilize(lines):
-            # Reset per line: set to True by _scope_allows whenever a feature
-            # declined this line because it belongs to another unit.
             self._scope_refusal = False
-            # A PM, an OOC line or a /me is not radio traffic, whatever it says.
             if self._is_ignored_channel(line):
                 continue
             if self._field_label(line) is not None:
@@ -1518,9 +1505,6 @@ class Flagger:
                 continue
             if self._is_own_message(line):
                 continue
-            # A specific feature already decided this line is not ours. Do NOT
-            # let the catch-all radio handler announce it anyway - that is what
-            # made 'code six / scope: own' read out everybody else's traffic.
             if self._scope_refusal:
                 continue
             is_911 = any(p.search(line) for p in self.patterns)
@@ -1571,12 +1555,6 @@ class Flagger:
         if len(body) < self.min_body_length:
             return None
 
-        # A transmission is real radio traffic if it carries a literal code
-        # word OR if the intent reader recognises an actual incident or a
-        # request for help. The old gate was keyword-only, so anything a
-        # player phrased naturally was silently dropped: "I need backup on
-        # Calais" and "active brawl at Hawick's Clothing, roll backup" both
-        # produced nothing at all.
         keyworded = bool(_RADIO_KEYWORDS.search(body))
         sense = None
         if radio_intent is not None:
@@ -1584,7 +1562,6 @@ class Flagger:
                 sense = radio_intent(body)
             except Exception:
                 sense = None
-        # Out-of-character chatter never takes the air, whatever it contains.
         if sense is not None and sense.meta:
             return None
         if not keyworded and (sense is None or not sense.actionable):
@@ -1601,9 +1578,6 @@ class Flagger:
 
         flag = {"type": "radio", "body": body, "callsign": callsign, "raw": body}
         if sense is not None:
-            # Carry the grade forward so the brain does not have to re-read the
-            # line with the 911-call lexicon, and so dispatch can name the
-            # incident, the location and the response code on the air.
             flag["needs"] = sense.request
             flag["priority"] = bool(sense.priority)
             flag["location"] = sense.location
