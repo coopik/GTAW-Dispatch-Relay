@@ -69,6 +69,7 @@ class Updater:
         raw = str(url or "").strip().rstrip("/")
         if not raw:
             return ""
+        raw = re.sub(r"coopik/GTA-W-Dispatch-Relay", "coopik/GTAW-Dispatch-Relay", raw, flags=re.I)
         if "api.github.com" in raw:
             return raw
         m = re.match(

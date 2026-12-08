@@ -1914,16 +1914,40 @@ class DispatchApp(ctk.CTk):
         self._cat_getters[cid] = getters
         return body
 
+    @staticmethod
+    def _values_equal(a, b) -> bool:
+        if a == b:
+            return True
+        if (a is None and b == "") or (b is None and a == ""):
+            return True
+        if (
+            isinstance(a, (int, float))
+            and isinstance(b, (int, float))
+            and not isinstance(a, bool)
+            and not isinstance(b, bool)
+        ):
+            return abs(float(a) - float(b)) <= 1e-3
+        return False
+
     def _commit_visible_to_staged(self):
         groups = list(self._cat_getters.values())
         if self._search_getters:
             groups.append(self._search_getters)
         for grp in groups:
-            for path, getter in grp:
+            for idx, entry in enumerate(grp):
                 try:
-                    old = _get(self._staged_cfg, path)
+                    if isinstance(entry, list) and len(entry) >= 3:
+                        path, getter, baseline = entry[0], entry[1], entry[2]
+                    else:
+                        path, getter = entry[0], entry[1]
+                        baseline = _get(self._staged_cfg, path)
                     new = getter()
-                    if new != old:
+                    if self._values_equal(new, baseline):
+                        continue
+                    old = _get(self._staged_cfg, path)
+                    if isinstance(entry, list) and len(entry) >= 3:
+                        entry[2] = new
+                    if not self._values_equal(new, old):
                         _set(self._staged_cfg, path, new)
                         self._settings_dirty = True
                 except Exception:
@@ -2020,6 +2044,7 @@ class DispatchApp(ctk.CTk):
 
     def _add_field(self, parent, row: int, field: dict, getters_target=None) -> int:
         getters = self._search_getters if getters_target is None else getters_target
+        before_getters_len = len(getters)
         kind = field["kind"]
         label = field["label"]
         hint = field.get("hint")
@@ -2206,7 +2231,8 @@ class DispatchApp(ctk.CTk):
             vlbl = ctk.CTkLabel(parent, text=f"{cur_v:.2f}", font=self.f_bb, text_color=PALETTE["cyan"], width=46)
             vlbl.grid(row=row, column=2, sticky="e", padx=(6, 16), pady=6)
             ctk.CTkSlider(
-                parent, from_=lo, to=hi, variable=var, number_of_steps=100,
+                parent, from_=lo, to=hi, variable=var,
+                number_of_steps=max(10, int(round((hi - lo) * 100))),
                 progress_color=PALETTE["primary"], button_color=PALETTE["cyan"],
                 button_hover_color=PALETTE["primary_hover"],
                 command=lambda x, l=vlbl: l.configure(text=f"{float(x):.2f}"),
@@ -2321,6 +2347,16 @@ class DispatchApp(ctk.CTk):
             if path_t[0] in ("radiofx", "playback"):
                 self._radio_vars[path_t] = getter
 
+        for gi in range(before_getters_len, len(getters)):
+            entry = getters[gi]
+            if isinstance(entry, tuple) and len(entry) == 2:
+                g_path, g_fn = entry
+                try:
+                    base_val = g_fn()
+                except Exception:
+                    base_val = _get(self._staged_cfg, g_path)
+                getters[gi] = [g_path, g_fn, base_val]
+
         row += 1
         if hint:
             ctk.CTkLabel(
@@ -2331,8 +2367,10 @@ class DispatchApp(ctk.CTk):
         return row
 
     def _do_radio_preview(self):
+        self._commit_visible_to_staged()
         rx_cfg = copy.deepcopy(self._staged_cfg.get("radiofx") or {})
         pb_cfg = copy.deepcopy(self._staged_cfg.get("playback") or {})
+        tts_cfg = copy.deepcopy(self._staged_cfg.get("tts") or {})
         for path_t, getter in self._radio_vars.items():
             try:
                 val = getter()
@@ -2345,7 +2383,9 @@ class DispatchApp(ctk.CTk):
         inc_alert = bool(self._radio_include_alert.get()) if self._radio_include_alert is not None else True
         self._flash_hint("Playing live radio preview...", ok=True)
         threading.Thread(
-            target=lambda: self.relay.preview_radio_profile(rx_cfg, pb_cfg, include_alert=inc_alert),
+            target=lambda: self.relay.preview_radio_profile(
+                rx_cfg, pb_cfg, include_alert=inc_alert, tts_cfg=tts_cfg
+            ),
             daemon=True,
         ).start()
 
@@ -2369,7 +2409,10 @@ class DispatchApp(ctk.CTk):
                 if self._el_model_menu is not None and ids:
                     cur = self._el_model_var.get() if self._el_model_var is not None else ""
                     vals = list(ids)
-                    if cur and cur not in vals:
+                    if ok:
+                        if cur not in vals and self._el_model_var is not None:
+                            self._el_model_var.set(vals[0])
+                    elif cur and cur not in vals:
                         vals.append(cur)
                     self._el_model_menu.configure(values=vals)
                 if self._el_fetch_lbl is not None:
@@ -3596,9 +3639,9 @@ class DispatchApp(ctk.CTk):
         except Exception:
             return
         p = (
-            app_paths.resource_path("assets", "app_icon.png")
+            app_paths.resource_path("assets", "app_logo_mono.png")
             if app_paths is not None
-            else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app_icon.png")
+            else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app_logo_mono.png")
         )
         img = _PILImage.open(p) if os.path.exists(p) else _PILImage.new("RGB", (64, 64), (10, 16, 29))
         menu = pystray.Menu(

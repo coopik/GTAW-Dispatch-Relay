@@ -59,6 +59,43 @@ def _read_yaml(path: str) -> dict:
         return {}
 
 
+def _migrate_config(cfg: dict, defaults: dict | None = None) -> dict:
+    if not isinstance(cfg, dict):
+        return cfg
+    upd = cfg.get("updates")
+    if isinstance(upd, dict):
+        mu = str(upd.get("manifest_url") or "")
+        if re.search(r"coopik/GTA-W-Dispatch-Relay", mu, re.I):
+            upd["manifest_url"] = re.sub(
+                r"coopik/GTA-W-Dispatch-Relay",
+                "coopik/GTAW-Dispatch-Relay",
+                mu,
+                flags=re.I,
+            )
+    rep = cfg.get("reporting")
+    if isinstance(rep, dict):
+        gh = str(rep.get("github_repo") or "")
+        if re.search(r"coopik/GTA-W-Dispatch-Relay", gh, re.I):
+            rep["github_repo"] = re.sub(
+                r"coopik/GTA-W-Dispatch-Relay",
+                "coopik/GTAW-Dispatch-Relay",
+                gh,
+                flags=re.I,
+            )
+        if not str(rep.get("endpoint_url") or "").strip() and isinstance(defaults, dict):
+            def_ep = str(((defaults.get("reporting") or {}).get("endpoint_url")) or "").strip()
+            if def_ep:
+                rep["endpoint_url"] = def_ep
+    tts = cfg.get("tts")
+    if isinstance(tts, dict):
+        el = tts.get("elevenlabs")
+        if isinstance(el, dict):
+            mid = str(el.get("model_id") or "").strip()
+            if mid in ("eleven_turbo_v2", "eleven_turbo_v2_5", "eleven_monolingual_v1"):
+                el["model_id"] = "eleven_v4"
+    return cfg
+
+
 def _load_config_raw(path: str = CONFIG_PATH) -> dict:
     defaults = {}
     if os.path.abspath(DEFAULT_CONFIG_PATH) != os.path.abspath(path):
@@ -66,13 +103,13 @@ def _load_config_raw(path: str = CONFIG_PATH) -> dict:
     if not os.path.exists(path):
         if not defaults:
             with open(path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
+                return _migrate_config(yaml.safe_load(f) or {}, defaults)
         save_config(defaults, path)
         return defaults
     user = _read_yaml(path)
     if not defaults:
-        return user
-    merged = _deep_merge(defaults, user)
+        return _migrate_config(user, defaults)
+    merged = _migrate_config(_deep_merge(defaults, user), defaults)
     if merged != user:
         try:
             save_config(merged, path)
@@ -307,7 +344,7 @@ class DispatchRelay:
 
     def _ensure_pipeline(self) -> None:
         if self.tts is None:
-            self.tts = TTSEngine(self.cfg.get("tts", {}))
+            self.tts = TTSEngine(self.cfg.get("tts", {}), log=self._log)
 
     def _input_cfg(self) -> dict:
         return dict(self.cfg.get("input_source", {}) or {})
@@ -764,35 +801,45 @@ class DispatchRelay:
         radiofx_cfg: dict | None = None,
         playback_cfg: dict | None = None,
         include_alert: bool = True,
+        tts_cfg: dict | None = None,
     ) -> None:
-        try:
-            self._ensure_pipeline()
-        except Exception as e:
-            self._log(f"Preview init error: {e}")
-            return
-        tts_cfg = self.cfg.get("tts", {}) or {}
-        prov = str(tts_cfg.get("provider", "edge"))
+        active_tts_cfg = tts_cfg if tts_cfg is not None else (self.cfg.get("tts", {}) or {})
+        prov = str(active_tts_cfg.get("provider", "edge"))
         if prov == "elevenlabs":
-            el = tts_cfg.get("elevenlabs", {}) or {}
-            cache_key = (prov, el.get("voice_id", ""), el.get("model_id", "eleven_v4"))
+            el = active_tts_cfg.get("elevenlabs", {}) or {}
+            key_tail = str(el.get("api_key") or "")[-6:]
+            cache_key = (prov, el.get("voice_id", ""), el.get("model_id", "eleven_v4"), key_tail)
         elif prov == "google":
-            gc = tts_cfg.get("google", {}) or {}
+            gc = active_tts_cfg.get("google", {}) or {}
             cache_key = (prov, gc.get("voice_name", ""), gc.get("language_code", "en-US"))
         elif prov == "edge":
-            ec = tts_cfg.get("edge", {}) or {}
+            ec = active_tts_cfg.get("edge", {}) or {}
             cache_key = (prov, ec.get("voice", ""), ec.get("rate", "+0%"))
         else:
             cache_key = (prov,)
 
         cached = self._preview_cache.get(cache_key)
         if cached is None:
+            try:
+                if tts_cfg is not None:
+                    engine = TTSEngine(active_tts_cfg, log=self._log)
+                else:
+                    self._ensure_pipeline()
+                    engine = self.tts
+            except Exception as e:
+                self._log(f"Preview init error: {e}")
+                return
             sample_text = (
                 "All West Valley units, two Lincoln forty-one is code six at "
                 "Del Perro Freeway, Del Perro Freeway. R D, twenty-four twelve."
             )
-            samples, sr = self.tts.synthesize(sample_text)
-            cached = (samples, sr)
-            self._preview_cache[cache_key] = cached
+            try:
+                samples, sr = engine.synthesize(sample_text)
+            except Exception as e:
+                self._log(f"Preview TTS error: {e}")
+                return
+            if engine.last_used_provider == prov:
+                self._preview_cache[cache_key] = (samples, sr)
         else:
             samples, sr = cached
 
@@ -905,6 +952,7 @@ class DispatchRelay:
             speak=self._speak_text,
         )
         self.tts = None
+        self._preview_cache.clear()
         if self._running.is_set():
             try:
                 self._ensure_pipeline()

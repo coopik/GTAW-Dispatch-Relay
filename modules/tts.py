@@ -13,13 +13,39 @@ ELEVENLABS_MODELS_URL = "https://api.elevenlabs.io/v1/models"
 
 ELEVENLABS_MODELS = [
     "eleven_v4",
+    "eleven_v4_turbo",
     "eleven_v3",
     "eleven_flash_v2_5",
-    "eleven_turbo_v2_5",
+    "eleven_flash_v2",
     "eleven_multilingual_v2",
-    "eleven_turbo_v2",
-    "eleven_monolingual_v1",
 ]
+
+_DEPRECATED_ELEVENLABS_MODELS = {
+    "eleven_turbo_v2",
+    "eleven_turbo_v2_5",
+    "eleven_monolingual_v1",
+}
+
+_ELEVENLABS_FALLBACK_MODELS = (
+    "eleven_flash_v2_5",
+    "eleven_multilingual_v2",
+)
+
+
+def _extract_el_error(resp) -> str:
+    try:
+        body = resp.json()
+        det = body.get("detail") if isinstance(body, dict) else None
+        if isinstance(det, dict):
+            msg = det.get("message") or det.get("status") or ""
+            if msg:
+                return str(msg).strip()
+        elif isinstance(det, str) and det.strip():
+            return det.strip()
+    except Exception:
+        pass
+    txt = (getattr(resp, "text", "") or "").strip()
+    return txt[:220] if txt else f"HTTP {getattr(resp, 'status_code', '?')}"
 
 EDGE_VOICES = [
     "en-US-AriaNeural",
@@ -63,7 +89,8 @@ def fetch_elevenlabs_models(api_key: str, timeout: int = 10) -> tuple[bool, list
         )
         if resp.status_code == 401:
             return False, list(ELEVENLABS_MODELS), "ElevenLabs rejected the API key (401)."
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            return False, list(ELEVENLABS_MODELS), f"Could not fetch models ({resp.status_code}: {_extract_el_error(resp)}); using built-in list."
         data = resp.json()
         ids: list[str] = []
         if isinstance(data, list):
@@ -248,7 +275,7 @@ def _read_wav(path: str) -> tuple[np.ndarray, int]:
 
 
 class TTSEngine:
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, log=None):
         cfg = cfg or {}
         self.provider = cfg.get("provider", "edge")
         self.speak_digits = bool(cfg.get("speak_digits", True))
@@ -256,6 +283,8 @@ class TTSEngine:
         self.normalize = bool(cfg.get("normalize_audio", True))
         self.output_sr = int(cfg.get("output_sample_rate", OUTPUT_SR) or OUTPUT_SR)
         self.cfg = cfg
+        self._log_fn = log
+        self.last_used_provider: str | None = None
         self._gclient = None
         self._gtts = None
         if self.provider not in ("edge", "pyttsx3", "elevenlabs", "google"):
@@ -265,6 +294,21 @@ class TTSEngine:
                 self._init_google()
             except Exception:
                 self.provider = "edge"
+
+    def _emit(self, msg: str) -> None:
+        if callable(self._log_fn):
+            try:
+                self._log_fn(msg, report=False)
+                return
+            except TypeError:
+                try:
+                    self._log_fn(msg)
+                    return
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        print(msg, flush=True)
 
     _FALLBACK_ORDER = ("edge", "pyttsx3")
 
@@ -287,25 +331,26 @@ class TTSEngine:
                 samples, sr = resample_to(samples, sr, self.output_sr)
                 if self.normalize:
                     samples = normalize_loudness(samples)
+                self.last_used_provider = prov
                 if getattr(self, "_active_provider", None) != prov:
                     self._active_provider = prov
                     if prov != self.provider:
-                        print(
+                        self._emit(
                             f"[tts] '{self.provider}' unavailable - now speaking with "
-                            f"fallback voice '{prov}'. Check your API key / internet "
+                            f"fallback voice '{prov}'. Check your API key / model / voice ID "
                             f"if you expected '{self.provider}'."
                         )
                     else:
-                        print(f"[tts] voice provider: '{prov}'")
+                        self._emit(f"[tts] voice provider: '{prov}'")
                 return samples, sr
             except Exception as e:
                 last_err = e
                 if self.allow_fallback:
-                    print(
+                    self._emit(
                         f"[tts] provider '{prov}' unavailable ({e}); trying fallback..."
                     )
                 else:
-                    print(
+                    self._emit(
                         f"[tts] provider '{prov}' failed ({e}). Fallback is disabled "
                         f"(tts.allow_fallback: false), so nothing will be spoken. "
                         f"This keeps the voice consistent - fix the provider instead."
@@ -402,68 +447,124 @@ class TTSEngine:
             except OSError:
                 pass
 
-    def _elevenlabs(self, text: str) -> tuple[np.ndarray, int]:
-        import requests
-
-        c = self.cfg.get("elevenlabs", {}) or {}
-        api_key = c.get("api_key") or os.getenv("ELEVENLABS_API_KEY", "")
-        if not api_key:
-            raise RuntimeError(
-                "ElevenLabs API key missing (config tts.elevenlabs.api_key or env ELEVENLABS_API_KEY)"
-            )
-        voice_id = c.get("voice_id", "21m00Tcm4TlvDq8ikWAM")
-
-        voice_settings = {
-            "stability": float(c.get("stability", 0.85)),
-            "similarity_boost": float(c.get("similarity_boost", 0.75)),
-            "style": float(c.get("style", 0.0)),
+    @staticmethod
+    def _el_voice_settings(model_id: str, c: dict) -> dict:
+        mid = str(model_id or "").lower()
+        stab = float(np.clip(float(c.get("stability", 0.85)), 0.0, 1.0))
+        sim = float(np.clip(float(c.get("similarity_boost", 0.75)), 0.0, 1.0))
+        if mid.startswith("eleven_v4"):
+            return {
+                "stability": stab,
+                "similarity_boost": sim,
+            }
+        if mid.startswith("eleven_v3"):
+            snapped = 0.0 if stab < 0.25 else (0.5 if stab < 0.75 else 1.0)
+            return {
+                "stability": snapped,
+                "similarity_boost": sim,
+            }
+        settings = {
+            "stability": stab,
+            "similarity_boost": sim,
+            "style": float(np.clip(float(c.get("style", 0.0)), 0.0, 1.0)),
             "use_speaker_boost": bool(c.get("use_speaker_boost", True)),
         }
         speed = c.get("speed")
         if speed is not None:
-            voice_settings["speed"] = float(np.clip(float(speed), 0.7, 1.2))
+            settings["speed"] = float(np.clip(float(speed), 0.7, 1.2))
+        return settings
 
-        payload = {
-            "text": text,
-            "model_id": c.get("model_id") or "eleven_v4",
-            "voice_settings": voice_settings,
-        }
+    def _elevenlabs(self, text: str) -> tuple[np.ndarray, int]:
+        import requests
+
+        c = self.cfg.get("elevenlabs", {}) or {}
+        api_key = str(c.get("api_key") or os.getenv("ELEVENLABS_API_KEY", "")).strip()
+        if not api_key:
+            raise RuntimeError(
+                "ElevenLabs API key missing (config tts.elevenlabs.api_key or env ELEVENLABS_API_KEY)"
+            )
+        voice_id = str(c.get("voice_id") or "").strip() or "21m00Tcm4TlvDq8ikWAM"
+        req_model = str(c.get("model_id") or "").strip() or "eleven_v4"
+        if req_model in _DEPRECATED_ELEVENLABS_MODELS:
+            self._emit(
+                f"[tts] ElevenLabs model '{req_model}' is deprecated; upgrading request to 'eleven_v4'."
+            )
+            req_model = "eleven_v4"
+
         seed = c.get("seed")
+        seed_int = None
         if seed is not None:
             try:
-                payload["seed"] = int(seed)
+                seed_int = int(seed)
             except (TypeError, ValueError):
-                pass
+                seed_int = None
 
-        resp = requests.post(
-            ELEVENLABS_TTS_URL + str(voice_id),
-            headers={
-                "xi-api-key": api_key,
-                "accept": "audio/mpeg",
-                "content-type": "application/json",
-            },
-            json=payload,
-            timeout=int(c.get("timeout", 30)),
-        )
-        if resp.status_code == 401:
-            raise RuntimeError(
-                "ElevenLabs rejected the API key (401). The key needs the "
-                "'Text to Speech' permission enabled."
-            )
-        if resp.status_code == 429:
-            raise RuntimeError(
-                "ElevenLabs quota/rate limit reached (429). Character quota is "
-                "likely exhausted for this billing period."
-            )
-        if resp.status_code in (400, 422):
-            body_low = (resp.text or "").lower()
-            if "model" in body_low:
+        timeout = int(c.get("timeout", 30))
+        headers = {
+            "xi-api-key": api_key,
+            "accept": "audio/mpeg",
+            "content-type": "application/json",
+        }
+        url = ELEVENLABS_TTS_URL + voice_id
+
+        models_to_try = [req_model] + [
+            m for m in _ELEVENLABS_FALLBACK_MODELS if m != req_model
+        ]
+
+        last_err_msg = ""
+        for idx, model_id in enumerate(models_to_try):
+            payload: dict = {
+                "text": text,
+                "model_id": model_id,
+                "voice_settings": self._el_voice_settings(model_id, c),
+            }
+            if seed_int is not None and not model_id.startswith(("eleven_v3", "eleven_v4")):
+                payload["seed"] = seed_int
+
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            if resp.status_code == 200:
+                if idx > 0:
+                    self._emit(
+                        f"[tts] ElevenLabs model '{req_model}' unavailable; spoke using '{model_id}'."
+                    )
+                return _decode_mp3_bytes(resp.content)
+
+            if resp.status_code == 401:
                 raise RuntimeError(
-                    f"ElevenLabs rejected model '{payload['model_id']}' ({resp.status_code}). "
-                    "Click 'Fetch Models' or pick another model in Settings > Voice & TTS."
+                    "ElevenLabs rejected the API key (401). Ensure 'Text to Speech: Access' is enabled."
                 )
-        resp.raise_for_status()
-        return _decode_mp3_bytes(resp.content)
+            if resp.status_code == 429:
+                raise RuntimeError(
+                    "ElevenLabs quota/rate limit reached (429). Character quota is likely exhausted."
+                )
+
+            detail = _extract_el_error(resp)
+            last_err_msg = f"HTTP {resp.status_code}: {detail}"
+
+            if resp.status_code in (400, 422):
+                low_det = detail.lower()
+                if "voice" in low_det and "not found" in low_det:
+                    raise RuntimeError(
+                        f"ElevenLabs voice ID '{voice_id}' not found ({detail})."
+                    )
+                if "model" not in low_det:
+                    minimal_resp = requests.post(
+                        url,
+                        headers=headers,
+                        json={"text": text, "model_id": model_id},
+                        timeout=timeout,
+                    )
+                    if minimal_resp.status_code == 200:
+                        return _decode_mp3_bytes(minimal_resp.content)
+                    detail = _extract_el_error(minimal_resp)
+                    last_err_msg = f"HTTP {minimal_resp.status_code}: {detail}"
+                continue
+
+            raise RuntimeError(f"ElevenLabs error ({last_err_msg})")
+
+        raise RuntimeError(
+            f"ElevenLabs failed for model '{req_model}' ({last_err_msg})."
+        )
 
     def _init_google(self) -> None:
         from google.cloud import texttospeech

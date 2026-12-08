@@ -445,7 +445,7 @@ def get_app_logo(size=48, mono: bool = False):
     if key in _cache:
         return _cache[key]
     image = None
-    names = ("app_logo_mono.png", "app_icon.png", "app.ico") if mono else ("app_icon.png", "app_logo_mono.png", "app.ico")
+    names = ("app_logo_mono.png", "app.ico")
     try:
         from modules import app_paths
         candidates = [app_paths.resource_path("assets", n) for n in names]
