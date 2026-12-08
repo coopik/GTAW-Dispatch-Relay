@@ -907,7 +907,8 @@ class DispatchRelay:
                     text, alert_ok = item, True
                 if self.tts is None:
                     self._ensure_pipeline()
-                samples, sr = self.tts.synthesize(text)
+                is_prio = self._is_priority(text, priority)
+                samples, sr = self.tts.synthesize(text, priority=is_prio)
                 samples, sr = self.radiofx.apply(samples, sr)
                 if alert_ok and self._should_alert(text, priority):
                     samples = self.alert.prepend(samples, sr)

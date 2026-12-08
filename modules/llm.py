@@ -964,8 +964,9 @@ _DEFAULT_LSPD_PROMPT = (
     "produce ONE realistic dispatch broadcast to be read aloud over the air.\n"
     "\n"
     "CORE RULE - DO NOT PARROT: Never repeat the caller's words verbatim. "
-    "Interpret what is actually happening and RE-STATE it the way a professional "
-    "dispatcher relays it to officers: concise, third person, calm, informative. "
+    "Interpret what is actually happening and RE-STATE it the way a veteran LSPD "
+    "dispatcher relays it to officers: brisk, authoritative, concise, third person, "
+    "with urgent delivery on Code 3 emergencies. "
     "Turn a panicked account into a clear picture of the crime or emergency. "
     "Example: caller 'People are fighting in an alley and someone pulled a knife!' "
     "-> 'All units, a 207 assault with a deadly weapon in progress, subjects "
@@ -1034,9 +1035,11 @@ _DEFAULT_LSPD_PROMPT = (
     "one', incident 0907 -> 'incident nine oh seven'); spell unit call signs "
     "phonetically (2L41 -> 'two Lincoln forty-one').\n"
     "\n"
-    "NEVER read the caller's name or phone number. Use ONLY details present in the "
-    "input; never invent suspect descriptions, names, vehicles, or specifics. Keep "
-    "it to 1-3 short, terse, professional sentences."
+    "NEVER read the caller's name, phone number, or any officer's personal name "
+    "(identify officers ONLY by their unit call sign, or say 'an officer' if none "
+    "is given). Use ONLY details present in the input; never invent suspect "
+    "descriptions, names, vehicles, or specifics. Keep it to 1-3 short, terse, "
+    "punchy sentences."
 )
 
 
@@ -1046,8 +1049,10 @@ _STYLE_ADDENDUM = (
     "use them: say \"roger\", \"copy\", \"clear\", \"arrived\", \"stand by\" or "
     "\"disregard\" instead. Response codes (Code 3, Code 6, Code 4, Code 7) and bare "
     "penal-code numbers are correct LSPD usage and must stay.\n"
-    "- Speak like a real LSPD Radio Telephone Operator: calm, clipped, and "
-    "economical. No filler, no drama, and never narrate your own actions.\n"
+    "- Speak like a real LSPD Radio Telephone Operator: brisk, clipped, and "
+    "economical, with sharp urgency on Code 3 emergencies (use exclamation marks "
+    "on shots fired, pursuits, and officer-in-distress calls). Never mention any "
+    "officer's personal name, only their unit call sign.\n"
     "- Say the location the way LSPD does, repeating it once for clarity, for "
     "example: 'at Hawick and Spanish, Hawick and Spanish.' Repeat a unit's call "
     "sign the same way when you direct a specific unit ('2 Lincoln 41, 2 Lincoln 41'). "
@@ -1868,20 +1873,20 @@ def _build_radio_dispatch(
         where = f" at {loc}" if loc else ", refer to CAD for location"
         if re.search(r"shots fired", low):
             return (
-                f"All units, all units. Shots fired, shots fired. {who}"
-                f"{where}.{rd_str} All units in the vicinity, respond Code 3. "
-                f"Additional units and an air unit refer to TAC-1. "
+                f"All units, all units! Shots fired, shots fired! {who}"
+                f"{where}!{rd_str} All units in the vicinity, respond Code 3! "
+                f"Additional units and an air unit, refer to TAC-1. "
                 f"Units responding, identify."
             )
         return (
-            f"All units, all units. Officer in distress, {who}{where}.{rd_str} "
-            f"All available units respond Code 3. Refer to TAC-1. "
+            f"All units, all units! {who} is in distress{where}!{rd_str} "
+            f"All available units respond Code 3! Refer to TAC-1. "
             f"Units responding, identify."
         )
     if _PURSUIT_RE.search(low):
         return (
-            f"All units, {unit_str}in pursuit{loc_str}.{rd_str} Clear the channel, "
-            f"this is now a priority, Code 3. Air unit and additional ground units "
+            f"All units! {unit_str}in pursuit{loc_str}!{rd_str} Clear the channel, "
+            f"this is now a priority, Code 3! Air unit and additional ground units, "
             f"refer to TAC-1. Units to assist, identify."
         )
     if _CODE6_RE.search(low):
@@ -1924,16 +1929,8 @@ def build_panic_dispatch(
     location: str | None = None,
     callsign: str | None = None,
 ) -> str:
-    who = (name or "").strip()
     unit = phonetic_callsign(callsign) if callsign else ""
-    if who:
-        ident = f"Officer {who}"
-        if unit:
-            ident = f"{ident}, {unit},"
-    elif unit:
-        ident = unit
-    else:
-        ident = "an officer"
+    ident = unit or "An officer"
     loc = _usable_location(location) if location else None
     rd_str = ""
     if loc:
@@ -1947,8 +1944,8 @@ def build_panic_dispatch(
             pass
     loc_str = f" at {_repeat_for_air(loc)}" if loc else ""
     return (
-        f"All units, all units. {ident} is in distress and requires immediate "
-        f"response{loc_str}.{rd_str} Respond Code 3. Refer to TAC-1. Units en route, "
+        f"All units, all units! {ident} is in distress and requires immediate "
+        f"response{loc_str}!{rd_str} Respond Code 3! Refer to TAC-1. Units en route, "
         f"identify."
     )
 

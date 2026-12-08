@@ -246,10 +246,13 @@ llm:
     input. LOCATION: if the location field is missing or is not a real place (for
     example "I told ya" or "unknown"), look for a street or landmark in the situation
     and use that; if there is still none, say the caller did not provide a location
-    and to use the computer-aided dispatch, CAD, to trace it. TONE: match your urgency
-    to the risk, and on priority calls (pursuit, shots fired, officer needs help)
-    direct units to the tactical channel, for example "refer to TAC-1". Vary your
-    closing so you do not end every call the same way.'
+    and to use the computer-aided dispatch, CAD, to trace it. TONE: keep every broadcast
+    brisk, sharp, and authoritative, matching your urgency to the risk. On priority
+    Code 3 calls (pursuit, shots fired, panic button, officer in distress), use punchy
+    urgent phrasing with exclamation marks and direct units to TAC-1 ("refer to TAC-1").
+    NEVER mention any officer''s personal name on air — identify officers ONLY by
+    their unit call sign (or "an officer" if none is given). Vary your closing so
+    you do not end every call the same way.'
 tts:
   provider: edge
   speak_digits: true
@@ -267,11 +270,11 @@ tts:
     api_key: ''
     voice_id: ''
     model_id: eleven_v4
-    stability: 0.85
+    stability: 0.55
     similarity_boost: 0.75
     style: 0.0
     use_speaker_boost: true
-    speed: 1.0
+    speed: 1.05
     seed: 20250905
     timeout: 30
   google:
