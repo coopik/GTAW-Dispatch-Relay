@@ -8,23 +8,43 @@
 
 ## 2.1.0
 
-### Overhauled Local Police Radio Audio Engine
-- Completely rebuilt `modules/radiofx.py` with local SOS narrowband filtering, speaker cabinet EQ, RMS lookahead AGC, active-speech leveling, and soft-knee anti-clipping (`volume`, `filter_strength`, `compression`, `ptt_intensity`, `interference`).
-- Replaced the raw white-noise startup artifact with the bundled PTT key-up tone (without de-key/squelch noise) while preserving clean dispatch alert tones, and added a **Live Preview** bar in **Settings > Radio Audio**.
+Major redesign and overhaul release: new UI and icon, realistic LSPD Station 2 Reporting Districts (RDs) and patrol area routing, rebuilt local radio audio engine, ElevenLabs v4 support, fixed updater, and a new server-backed bug reporter.
 
-### LSPD Station 2 Hierarchy, Callsigns & Configurable RDs
-- Rebranded Dispatch Relay copy, prompts, creator credits (`_covxx_`), and callout defaults to LSPD.
-- Updated `modules/divisions.py` and `config.yaml` with configurable Station 2 beat-series routing: **South Central** (`30–39`, RD `23xx`), **West Valley** (`40–49` + `2Q21`, `2Q23`, RD `24xx`), **Vinewood** (`50–59`, RD `25xx`), and **Division Supervisors** (`60`, `70`, `80` across all areas).
-- Preserved multi-letter unit tokens such as `2SL31` verbatim in dispatch text and spaced them cleanly (`two S L three one`) in speech normalization instead of expanding `Sam Lincoln`.
+### New Features
+- **Full UI Redesign & New Icon**: Rebuilt the interface from scratch around a cleaner emergency dispatch layout with a new monochrome shield icon, dedicated sidebar navigation, bento dashboard cards, quick-start banner controls, and a reorganized Settings page with live search.
+- **Full-Bleed Rotating Dashboard Wallpapers**: Added support for rotating background wallpapers in `assets/wallpapers/` with smooth crossfade transitions behind transparent hero text and controls.
+- **Realistic Station 2 Reporting Districts & Patrol Routing** *(explained in detail below)*: Added configurable division, station, callsign, and RD mapping across **South Central**, **West Valley**, **Vinewood**, and **Division Supervisors**.
+- **Rebuilt Radio Audio Engine & Live Preview**: Replaced the old stacked filter chain with a local DSP radio processor (narrowband passband, speaker EQ, AGC compression, channel noise floor, and anti-clipping limiter) using a clean PTT key-up tone with no de-key static. Added a **Live Preview** button and direct sliders in **Settings > Radio Audio**.
+- **ElevenLabs v4 & TTS Model Dropdowns**: Switched the default ElevenLabs model to `eleven_v4`, added voice/model dropdowns for ElevenLabs, Edge, and Google Cloud TTS, and added a **Fetch Models** button to pull available ElevenLabs models directly from your account.
+- **Secure Bug Reporting Gateway**: Replaced the old client-side Discord webhook (which could be extracted and abused) with a Cloudflare Worker relay (`server/bug_report_worker.js`). Your webhook stays server-side with per-IP rate limiting, cooldowns, duplicate blocking, spam filtering, and automatic secret/token redaction before anything reaches Discord.
+- **Improved Tutorial & Guide**: Rewrote the in-app guide into tabbed walkthroughs covering quick setup, radio commands, Station 2 divisions/RDs, and voice/AI configuration, with direct jump buttons into the matching Settings tabs.
 
-### ElevenLabs v4 Default & TTS Model Dropdowns
-- Set `tts.elevenlabs.model_id` default to **`eleven_v4`**.
-- Added dropdown menus for ElevenLabs, Edge, and Google Cloud voices plus a live **Fetch Models** action in **Settings > Voice & TTS**.
+### How Reporting Districts (RDs) & Patrol Areas Work Now
+Instead of hardcoding random numbers, RDs now follow the LSPD Station 2 structure:
 
-### UI Sharpness, Wallpapers & Instant Page Switching
-- Displayed dashboard wallpapers full-bleed edge-to-edge behind transparent hero text and controls with smooth cubic crossfade transitions.
-- Kept all top-level pages and Settings categories permanently mapped and switched via `.lift()` stacking order so page and category transitions never flash blank or black frames.
-- Fixed the Live Dispatch Feed card spacing issue, added `BETA` and `RISK` badges to **MDC Lookup**, and removed the redundant `"CAD Console"` sidebar text.
+- **Leading digit = Station ID**: Station 2 units and districts start with **`2`**.
+- **Second digit = Area / Division**:
+  - **South Central** (`23xx` RDs) — beats `30–39` (e.g., `2A31`, `2L34`, `2SL31`, `2A30`), covering Davis, Strawberry, Mission Row, Downtown LS, La Mesa, Rancho, Cypress Flats, East LS, and surrounding districts.
+  - **West Valley** (`24xx` RDs) — beats `40–49` plus explicit units `2Q21` and `2Q23` (e.g., `2L41`, `2A45`, `2SL42`), covering Del Perro, Vespucci, Rockford Hills, Morningwood, Burton, Pacific Bluffs, Chumash, and nearby districts.
+  - **Vinewood** (`25xx` RDs) — beats `50–59` (e.g., `2A51`, `2L57`, `2SL51`), covering Vinewood, Mirror Park, Hawick, Alta, Vinewood Hills, West/East Vinewood, and surrounding districts.
+  - **Division Supervisors** (`2A60`/`2L60`, `2A70`/`2L70`, `2A80`/`2L80`) — automatically recognized as supervisors so they are not locked to a single patrol division and hear traffic across all areas.
+- **Automatic Unit Detection & Filtering**: When you enter your callsign(s) in **Command Center** or **Settings**, the app matches your unit to its division automatically (or you can manually override the patrol area). With patrol filtering set to `own`, routine dispatches outside your assigned division are filtered out while priority/Code 3 traffic and calls mentioning your unit still come through.
+- **100% Configurable**: Nothing about the numbering is locked in code. Under `divisions:` in `config.yaml` (and in **Settings > Patrol & Divisions**), you can change `supervisor_station_id`, `supervisor_beats`, `patrol_filter` (`all`, `own`, `own_plus_priority`), `active_division`, `announce_division`, per-station `station_id`, `rd_prefix`, `beat_range`, `explicit_callsigns`, `callsign_prefixes`, `districts`, `district_rds` (custom exact RD per neighborhood), and `callsign_overrides` for special units.
+
+### What Changed
+- Rebranded app copy, prompts, and defaults from LAPD to **LSPD** and updated creator/Discord credits to **`_covxx_`**.
+- Removed the redundant `"CAD Console"` label from the sidebar so only the version number is shown.
+- Added **`BETA`** and **`RISK`** badges to **MDC Lookup** in Settings so users know it is experimental.
+- Removed unused helper/generator scripts from `tools/`.
+
+### What's Fixed
+- **Security Alarm Parsing**: Fixed vehicle security alarms reading the vehicle model name (e.g., `sentinel5`) as the street/location instead of parsing `Model:` and `Closest Street:` properly.
+- **Check for Updates**: Fixed the broken update checker with proper GitHub API rate-limit handling, ETag/cache support, version comparison, installer download/launch, and clear error messages instead of silent failures.
+- **Page-Switch Black Flash / Lag**: Kept all main pages, tutorial tabs, and Settings categories mounted and switched them by z-order instead of destroying/re-mapping frames on every click, removing the black skeleton flicker when navigating.
+- **UI Sharpness**: Fixed Windows DPI scaling so text, icons, and badges stay crisp instead of pixelated.
+- **Multi-Letter Callsign TTS (`2SL31`)**: Fixed callsigns like `2SL31` being expanded into `"two Sam Lincoln thirty-one"`. They now display as `2SL31` in the feed and read out cleanly as `"two S L three one"` in TTS.
+- **Live Dispatch Feed Card Gap**: Fixed the large ~200px blank vertical gap inside dispatch feed cards.
+- **Audio Startup Artifact**: Removed the harsh white-noise burst that used to play right after dispatch alert beeps.
 
 ## 1.6.0
 
