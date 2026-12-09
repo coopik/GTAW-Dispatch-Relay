@@ -4044,7 +4044,7 @@ class DispatchApp(ctk.CTk):
         from tkinter import messagebox
         info = self._upd_found
         up = self._updater()
-        if not (info and up):
+        if self._upd_busy or not (info and up):
             return
         if not info.url:
             if info.page_url:
@@ -4054,8 +4054,6 @@ class DispatchApp(ctk.CTk):
             f"Update to {info.version}",
             f"Download and install version {info.version}?\nYour settings will be preserved.",
         ):
-            return
-        if self._upd_busy:
             return
         self._upd_busy = True
         try:
@@ -4083,25 +4081,23 @@ class DispatchApp(ctk.CTk):
             pass
 
     def _upd_downloaded(self, up, ok, result):
+        if ok:
+            started, msg = up.install(result)
+            if started:
+                self._upd_say(msg, "cyan")
+                self.after(400, self._upd_quit)
+                return
+        else:
+            msg = str(result)
+
         self._upd_busy = False
         try:
             self._upd_install.configure(state="normal")
             self._upd_btn.configure(state="normal")
+            self._upd_bar.grid_remove()
         except Exception:
             pass
-        if not ok:
-            try:
-                self._upd_bar.grid_remove()
-            except Exception:
-                pass
-            self._upd_say(str(result), "stop")
-            return
-        self._upd_say("Installing update — restarting...", "cyan")
-        started, msg = up.install(result)
-        if not started:
-            self._upd_say(msg, "warn")
-            return
-        self.after(400, self._upd_quit)
+        self._upd_say(msg, "warn" if ok else "stop")
 
     def _upd_quit(self):
         self._closing = True

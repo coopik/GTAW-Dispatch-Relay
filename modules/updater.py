@@ -1,6 +1,8 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import hashlib
 import html as _html
 import json
@@ -21,6 +23,56 @@ from modules import app_paths
 _UA = "911DispatchRelay-Updater/2.0"
 _VER_RE = re.compile(r"v?(\d+(?:\.\d+){1,3})")
 _CACHE_TTL_AUTO_SEC = 900.0
+_WINDOWS_INSTALL = r"""
+$ErrorActionPreference = 'Stop'
+
+function Show-UpdateError($message) {
+    Write-Output $message
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show($message, '911 Dispatch Relay Update')
+}
+
+$app = $env:DISPATCH_RELAY_UPDATE_APP
+$setup = $env:DISPATCH_RELAY_UPDATE_SETUP
+$appProcessId = [int]$env:DISPATCH_RELAY_UPDATE_PID
+$appDir = Split-Path -LiteralPath $app
+
+try {
+    $appProcess = Get-Process -Id $appProcessId -ErrorAction SilentlyContinue
+    if ($appProcess -and -not $appProcess.WaitForExit(60000)) {
+        throw 'The app is still running. Close it and try the installation again.'
+    }
+} catch {
+    Show-UpdateError $_.Exception.Message
+    exit 1
+}
+
+$exitCode = 0
+try {
+    $arguments = '/SP- /SILENT /SUPPRESSMSGBOXES /NOCANCEL /NORESTART /RESTARTEXITCODE=3010 /CLOSEAPPLICATIONS /LOG /DIR="' + $appDir + '"'
+    $installer = Start-Process -FilePath $setup -ArgumentList $arguments -Verb RunAs -PassThru -Wait
+    if ($installer.ExitCode -in 8, 3010) {
+        Show-UpdateError 'Restart Windows to finish applying the update, then open 911 Dispatch Relay.'
+        exit $installer.ExitCode
+    }
+    if ($installer.ExitCode -ne 0) {
+        throw "Setup exited with code $($installer.ExitCode)."
+    }
+    Write-Output 'Setup completed successfully.'
+} catch {
+    $exitCode = 1
+    Show-UpdateError "Installation did not complete. $($_.Exception.Message)"
+}
+
+try {
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+    Start-Process -FilePath $app -WorkingDirectory $appDir
+} catch {
+    Show-UpdateError "Could not reopen 911 Dispatch Relay. $($_.Exception.Message)"
+    exit 1
+}
+exit $exitCode
+"""
 
 
 def parse_version(text: str) -> tuple:
@@ -458,39 +510,36 @@ class Updater:
                 f"Running from source — installer saved to {setup_path}. "
                 "Run it manually or pull the latest repo."
             )
-        exe = sys.executable
-        pid = os.getpid()
-        script = (
-            "@echo off\r\n"
-            "setlocal\r\n"
-            f"set PID={pid}\r\n"
-            "set /a tries=0\r\n"
-            ":waitloop\r\n"
-            "tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n"
-            "if %ERRORLEVEL%==0 (\r\n"
-            "  set /a tries+=1\r\n"
-            "  if %tries% LSS 20 (\r\n"
-            "    ping -n 2 127.0.0.1 >NUL\r\n"
-            "    goto waitloop\r\n"
-            "  )\r\n"
-            ")\r\n"
-            f'start "" /wait "{setup_path}" /SILENT /SUPPRESSMSGBOXES /NOCANCEL /NORESTART /CLOSEAPPLICATIONS\r\n'
-            f'start "" "{exe}"\r\n'
-            'del "%~f0"\r\n'
-        )
         try:
             folder = os.path.join(app_paths.user_data_dir(), "updates")
             os.makedirs(folder, exist_ok=True)
-            cmd_path = os.path.join(folder, "apply_update.cmd")
-            with open(cmd_path, "w", encoding="ascii", errors="ignore") as fh:
-                fh.write(script)
-            flags = 0x00000008 | 0x08000000
-            subprocess.Popen(
-                ["cmd.exe", "/c", cmd_path],
-                creationflags=flags,
-                close_fds=True,
-                cwd=folder,
+            powershell = os.path.join(
+                os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe"
             )
+            env = dict(
+                os.environ,
+                DISPATCH_RELAY_UPDATE_APP=sys.executable,
+                DISPATCH_RELAY_UPDATE_SETUP=os.path.abspath(setup_path),
+                DISPATCH_RELAY_UPDATE_PID=str(os.getpid()),
+            )
+            command = base64.b64encode(_WINDOWS_INSTALL.encode("utf-16-le")).decode("ascii")
+            with open(os.path.join(folder, "last_update.log"), "wb") as log:
+                # System PowerShell must use the system DLL search path, not the PyInstaller bundle.
+                set_dll_directory = ctypes.WinDLL("kernel32", use_last_error=True).SetDllDirectoryW
+                set_dll_directory.argtypes = [ctypes.c_wchar_p]
+                if not set_dll_directory(None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    subprocess.Popen(
+                        [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        cwd=os.path.dirname(powershell),
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                    )
+                finally:
+                    set_dll_directory(getattr(sys, "_MEIPASS", None))
         except Exception as exc:
-            return False, f"Could not launch updater script: {exc}"
-        return True, "Installing update — the app will close and reopen automatically."
+            return False, f"Could not start the installer: {exc}"
+        return True, "Closing to run Windows Setup. Approve any Windows administrator prompt."
