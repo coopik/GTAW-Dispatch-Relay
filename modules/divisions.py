@@ -4,71 +4,9 @@ import copy
 import re
 from typing import Any
 
-DEFAULT_DIVISIONS_CFG: dict[str, Any] = {
-    "enabled": True,
-    "patrol_filter": "all",
-    "active_division": "auto",
-    "announce_division": True,
-    "supervisor_station_id": "2",
-    "supervisor_beats": [60, 70, 80],
-    "callsign_overrides": {},
-    "stations": {
-        "south_central": {
-            "name": "South Central",
-            "station_id": "2",
-            "rd_prefix": "23",
-            "beat_range": [30, 39],
-            "explicit_callsigns": [],
-            "callsign_prefixes": ["23"],
-            "districts": [
-                "Davis", "Strawberry", "Chamberlain Hills", "Rancho",
-                "Carson", "South Los Santos", "Mission Row", "Pillbox Hill",
-                "Legion Square", "Textile City", "Downtown Los Santos",
-                "La Mesa", "Cypress Flats", "El Burro Heights",
-                "Murrieta Heights", "East Los Santos", "Banning",
-                "Elysian Island", "Terminal", "Port of Los Santos",
-                "Maze Bank Arena",
-            ],
-            "district_rds": {},
-        },
-        "west_valley": {
-            "name": "West Valley",
-            "station_id": "2",
-            "rd_prefix": "24",
-            "beat_range": [40, 49],
-            "explicit_callsigns": ["2Q21", "2Q23"],
-            "callsign_prefixes": ["24"],
-            "districts": [
-                "Del Perro", "Del Perro Beach", "Puerto Del Sol",
-                "Vespucci", "Vespucci Beach", "Vespucci Canals",
-                "Rockford Hills", "Richman", "Richman Glen",
-                "Morningwood", "Burton", "Pacific Bluffs",
-                "Little Seoul", "La Puerta", "Chumash", "North Chumash",
-                "Tongva Hills", "Tongva Valley", "Banham Canyon",
-                "Los Santos International Airport", "LSIA",
-                "GWC and Golfing Society",
-            ],
-            "district_rds": {},
-        },
-        "vinewood": {
-            "name": "Vinewood",
-            "station_id": "2",
-            "rd_prefix": "25",
-            "beat_range": [50, 59],
-            "explicit_callsigns": [],
-            "callsign_prefixes": ["25"],
-            "districts": [
-                "Vinewood", "West Vinewood", "East Vinewood",
-                "Downtown Vinewood", "Vinewood Hills", "Hawick", "Alta",
-                "Mirror Park", "Tataviam Mountains", "Vinewood Racetrack",
-                "Land Act Dam", "Sandy Shores", "Grapeseed", "Paleto Bay",
-                "Harmony", "Grand Senora Desert", "Great Chaparral",
-                "Bolingbroke Penitentiary",
-            ],
-            "district_rds": {},
-        },
-    },
-}
+from modules import agency as _agency
+
+DEFAULT_DIVISIONS_CFG: dict[str, Any] = _agency.LSPD_DEFAULT_DIVISIONS
 
 _PHONETIC_WORDS = {
     "adam": "a", "alpha": "a", "boy": "b", "bravo": "b",
@@ -171,22 +109,38 @@ def _stable_hash(text: str) -> int:
 
 
 class DivisionManager:
-    def __init__(self, cfg: dict | None = None, own_callsigns: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        cfg: dict | None = None,
+        own_callsigns: list[str] | None = None,
+        agency_id: str | None = None,
+    ) -> None:
+        self.agency_id = _agency.normalize_agency_id(agency_id) if agency_id else _agency.active_agency_id()
         self.enabled = True
         self.patrol_filter = "all"
         self.active_division = "auto"
         self.announce_division = True
         self.supervisor_station_id = "2"
         self.supervisor_beats: set[int] = {60, 70, 80}
+        self.supervisor_callsigns: set[str] = set()
         self.own_callsigns: list[str] = []
         self.callsign_overrides: dict[str, str] = {}
         self.stations: dict[str, dict[str, Any]] = {}
         self._district_to_div: dict[str, str] = {}
         self._explicit_rd: dict[str, str] = {}
-        self.configure(cfg, own_callsigns)
+        self.configure(cfg, own_callsigns, agency_id=self.agency_id)
 
-    def configure(self, cfg: dict | None = None, own_callsigns: list[str] | None = None) -> None:
-        merged = copy.deepcopy(DEFAULT_DIVISIONS_CFG)
+    def configure(
+        self,
+        cfg: dict | None = None,
+        own_callsigns: list[str] | None = None,
+        agency_id: str | None = None,
+    ) -> None:
+        if agency_id is not None:
+            self.agency_id = _agency.normalize_agency_id(agency_id)
+        else:
+            self.agency_id = _agency.active_agency_id()
+        merged = _agency.default_divisions_for(self.agency_id)
         if isinstance(cfg, dict):
             for k in (
                 "enabled",
@@ -195,6 +149,7 @@ class DivisionManager:
                 "announce_division",
                 "supervisor_station_id",
                 "supervisor_beats",
+                "supervisor_callsigns",
             ):
                 if k in cfg and cfg[k] is not None:
                     merged[k] = cfg[k]
@@ -219,7 +174,13 @@ class DivisionManager:
         self.supervisor_station_id = re.sub(
             r"[^0-9A-Za-z]", "", str(merged.get("supervisor_station_id") or "")
         ).strip()
-        self.supervisor_beats = _parse_beat_list(merged.get("supervisor_beats", [60, 70, 80]))
+        self.supervisor_beats = _parse_beat_list(merged.get("supervisor_beats", []))
+        sup_raw = merged.get("supervisor_callsigns") or []
+        if isinstance(sup_raw, str):
+            sup_raw = [s.strip() for s in re.split(r"[,\s]+", sup_raw) if s.strip()]
+        self.supervisor_callsigns = {
+            _norm_callsign_token(c) for c in sup_raw if _norm_callsign_token(c)
+        }
         self.own_callsigns = [str(c).strip() for c in (own_callsigns or []) if str(c).strip()]
 
         self.callsign_overrides = {
@@ -292,6 +253,11 @@ class DivisionManager:
     def is_supervisor_callsign(self, callsign: str | None) -> bool:
         if not self.enabled or not callsign:
             return False
+        norm = _norm_callsign_token(callsign)
+        if norm and norm in self.supervisor_callsigns:
+            return True
+        if _agency.is_agency_supervisor(callsign, self.agency_id):
+            return True
         parsed = _parse_callsign(callsign)
         if not parsed:
             return False
@@ -310,8 +276,17 @@ class DivisionManager:
             hit = self.get(self.callsign_overrides[norm])
             if hit:
                 return hit
+        slash_norm = norm
+        if "/" in str(callsign):
+            compact = re.sub(r"[^a-z0-9]", "", str(callsign).lower())
+            alt = re.sub(r"([a-z])/[a-z]+(\d+)$", r"\1\2", str(callsign).lower())
+            alt_n = re.sub(r"[^a-z0-9]", "", alt)
+            for st in self.stations.values():
+                exp = st.get("explicit_callsigns", set())
+                if compact in exp or alt_n in exp:
+                    return st
         for st in self.stations.values():
-            if norm in st.get("explicit_callsigns", set()):
+            if slash_norm in st.get("explicit_callsigns", set()):
                 return st
         if self.is_supervisor_callsign(callsign):
             return None
@@ -359,15 +334,16 @@ class DivisionManager:
         return out
 
     def active_label(self) -> str:
+        area_word = _agency.get_agency(self.agency_id).get("area_noun", "division").title()
         if not self.enabled:
-            return "Divisions: Off"
+            return f"{area_word}s: Off"
         divs = self.assigned_divisions()
         if not divs:
             if self.active_division == "auto" and any(
                 self.is_supervisor_callsign(c) for c in self.own_callsigns
             ):
-                return "Division Supervisor (All Areas)"
-            return "All Divisions"
+                return "Supervisor (All Areas)"
+            return f"All {area_word}s"
         parts = []
         for d in divs[:2]:
             rdp = d.get("rd_prefix") or ""
@@ -448,8 +424,12 @@ class DivisionManager:
 _MANAGER = DivisionManager()
 
 
-def configure(cfg: dict | None = None, own_callsigns: list[str] | None = None) -> None:
-    _MANAGER.configure(cfg, own_callsigns)
+def configure(
+    cfg: dict | None = None,
+    own_callsigns: list[str] | None = None,
+    agency_id: str | None = None,
+) -> None:
+    _MANAGER.configure(cfg, own_callsigns, agency_id=agency_id)
 
 
 def manager() -> DivisionManager:

@@ -26,8 +26,9 @@ except Exception:
     yaml = None
 
 try:
-    from modules import app_paths, divisions, icons, usage
+    from modules import agency, app_paths, divisions, icons, usage
 except Exception:
+    agency = None
     app_paths = None
     divisions = None
     icons = None
@@ -49,7 +50,7 @@ except Exception:
 try:
     from modules.app_paths import APP_VERSION
 except Exception:
-    APP_VERSION = "2.1.0"
+    APP_VERSION = "2.2.0"
 
 try:
     from modules.reporter import VALID_CATEGORIES, VALID_SEVERITIES
@@ -58,7 +59,7 @@ except Exception:
     VALID_SEVERITIES = ("Low", "Normal", "High")
 
 
-PALETTE = {
+PALETTE = dict(agency.LSPD_PALETTE) if agency is not None else {
     "page": ("#f1f5f9", "#060911"),
     "sidebar": ("#ffffff", "#070b14"),
     "card": ("#ffffff", "#0b1221"),
@@ -105,6 +106,27 @@ IC_MUTED_ON = "#8da2c0"
 IC_CYAN = "#0284c7"
 IC_CYAN_ON = "#38bdf8"
 IC_WHITE = "#ffffff"
+
+SIMULATOR_SAMPLES: list[tuple[str, str]] = (
+    list(agency.LSPD_SIMULATOR_SAMPLES) if agency is not None else []
+)
+
+
+def apply_agency_palette(agency_id: str | None = None) -> None:
+    global IC_MUTED, IC_MUTED_ON, IC_CYAN, IC_CYAN_ON
+    if agency is None:
+        return
+    ag = agency.get_agency(agency_id)
+    PALETTE.clear()
+    PALETTE.update(ag["palette"])
+    ic = ag.get("icon_colors") or {}
+    IC_MUTED = ic.get("muted", IC_MUTED)
+    IC_MUTED_ON = ic.get("muted_on", IC_MUTED_ON)
+    IC_CYAN = ic.get("cyan", IC_CYAN)
+    IC_CYAN_ON = ic.get("cyan_on", IC_CYAN_ON)
+    SIMULATOR_SAMPLES[:] = list(ag.get("simulator_samples") or [])
+    if icons is not None and hasattr(icons, "clear_cache"):
+        icons.clear_cache()
 
 
 def _get(cfg, path, default=None):
@@ -182,85 +204,123 @@ GOOGLE_VOICES = list(_TTS_GOOGLE_VOICES) if _TTS_GOOGLE_VOICES else [
     "en-US-Studio-Q",
 ]
 
-SIMULATOR_SAMPLES = [
-    (
-        "Security Firm Vehicle Alarm (sentinel5)",
-        "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. "
-        "Model: sentinel5 Closest Street: Del Perro Freeway",
-    ),
-    (
-        "911 Armed Robbery — South Central (Code 3)",
-        "********** EMERGENCY CALL **********\n"
-        "* Log Number: 26-448120\n"
-        "* Phone Number: 16087253 (Unknown)\n"
-        "* Location: Strawberry Avenue, near the liquor store\n"
-        "* Situation: Two males just robbed the store at gunpoint, one has a pistol and fled northbound in a black Sultan.",
-    ),
-    (
-        "Code 6 + Backup Request — Vinewood (Code 3)",
-        "** [S: 1 | CH: BASE] Connor Myer says: 2A51, show me code six on Hawick Avenue, "
-        "active fight in progress, roll backup!",
-    ),
-    (
-        "Shots Fired on Radio — South Central (Code 3 + TAC)",
-        "** [S: 1 | CH: BASE] Connor Myer says: 2SL31, shots fired, shots fired at Carson Avenue!",
-    ),
-    (
-        "Code 6 Traffic Stop — West Valley (Detailed)",
-        "** [S: 1 | CH: BASE] M. Parker says: 2L41, code six on Boulevard Del Perro with a black Comet, index GJS 895.",
-    ),
-    (
-        "Panic Button Activation — Supervisor (Code 3)",
-        "[HQ] Sergeant M. Costa (2SL42) has activated their panic button near Legion Square!",
-    ),
-    (
-        "OOC / Prank Noise (Brain Suppressed)",
-        "********** EMERGENCY CALL **********\n"
-        "* Log Number: 26-448999\n"
-        "* Location: Pillbox Hill\n"
-        "* Situation: lol nvm wrong number just testing my mic afk brb",
-    ),
-]
+def _build_settings_categories(agency_id: str | None = None) -> list:
+    aid = agency.normalize_agency_id(agency_id) if (agency is not None and agency_id is not None) else (
+        agency.active_agency_id() if agency is not None else "lspd"
+    )
+    ag = agency.get_agency(aid) if agency is not None else {"short": "LSPD"}
+    short = ag.get("short", "LSPD")
 
-
-SETTINGS_CATEGORIES = [
-    (
-        "input",
-        "Input & Capture",
-        "scan",
-        "Connects read-only to FiveM's local NUI debug port or watches the Chat Log Assistant / "
-        "RAGE MP .storage file. Never touches game memory or writes back to GTA V.",
-        [
-            {"kind": "action_input", "label": "Chat source"},
-            {"path": ["input_source", "capture"], "label": "FiveM direct live capture", "kind": "choice",
-             "choices": ["auto", "off"],
-             "hint": "auto reads FiveM chat directly with zero extra software. Set to off to read only a log file."},
-            {"path": ["input_source", "source"], "label": "Fallback log type", "kind": "choice",
-             "choices": ["auto", "fivem", "ragemp"]},
-            {"path": ["input_source", "path"], "label": "Custom log file path", "kind": "text",
-             "hint": r"Leave blank to auto-detect (%LOCALAPPDATA%\GTAW-Log-Parser-FiveM\current-session.txt)."},
-            {"path": ["input_source", "auto_detect"], "label": "Auto-detect file on start", "kind": "bool"},
-            {"path": ["input_source", "use_watchdog"], "label": "Instant file notifications", "kind": "bool"},
-            {"path": ["input_source", "poll_interval"], "label": "Poll interval (seconds)", "kind": "float"},
-            {"path": ["input_source", "debounce_ms"], "label": "Settle delay (ms)", "kind": "int"},
-            {"path": ["input_source", "retry_attempts"], "label": "Read retries", "kind": "int"},
-            {"path": ["ui", "open_monitor"], "label": "Open app window on", "kind": "monitor"},
-        ],
-    ),
-    (
-        "divisions",
-        "Stations & Divisions",
-        "pin",
-        "Configurable LSPD station, beat range, callsign, and Reporting District (RD) routing for "
-        "South Central, West Valley, and Vinewood. Division supervisors (2A/L60-80) cover all divisions.",
-        [
+    if aid == "lssd":
+        div_desc = (
+            "Configurable LSSD Senora Station (111 East County, 113 West County, 117 North Los Santos, "
+            "110T Traffic) and Davis Station (282 West Davis, 283 East Davis, 285 East Los Santos, 289 Davis SPT) "
+            "callsign and Reporting District routing."
+        )
+        div_choices = ["auto", "all", "east_county", "west_county", "north_ls", "west_davis", "east_davis", "east_ls"]
+        div_fields = [
+            {"path": ["divisions", "enabled"], "label": "Enable Station / Area routing", "kind": "bool",
+             "hint": "Maps LSSD unit identifiers and locations to sheriff stations and 4-digit RDs."},
+            {"path": ["divisions", "patrol_filter"], "label": "Station patrol dispatch filter", "kind": "choice",
+             "choices": ["all", "assigned_plus_priority", "assigned_only"],
+             "hint": "all = hear every station area; assigned_plus_priority = routine calls for service in your area + Code 3 countywide; assigned_only = your area only."},
+            {"path": ["divisions", "active_division"], "label": "Active patrol station area", "kind": "choice",
+             "choices": div_choices,
+             "hint": "auto infers your area from your sheriff callsign (e.g. 113A -> West County, 282T1 -> West Davis)."},
+            {"path": ["divisions", "announce_division"], "label": "Announce station area in call-outs", "kind": "bool"},
+            {"path": ["divisions", "supervisor_callsigns"], "label": "Supervisor & watch command callsigns", "kind": "list",
+             "hint": "e.g. 110L, 119L, 110S, 111S, 113S, 117S, 281S, 282S, 283S, 289S."},
+            {"path": ["divisions", "stations", "east_county", "explicit_callsigns"], "label": "111 East County — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "east_county", "districts"], "label": "111 East County — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "west_county", "explicit_callsigns"], "label": "113 West County — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "west_county", "districts"], "label": "113 West County — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "north_ls", "explicit_callsigns"], "label": "117 North Los Santos — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "north_ls", "districts"], "label": "117 North Los Santos — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "west_davis", "explicit_callsigns"], "label": "282 West Davis — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "west_davis", "districts"], "label": "282 West Davis — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "east_davis", "explicit_callsigns"], "label": "283 East Davis — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "east_davis", "districts"], "label": "283 East Davis — Districts", "kind": "list"},
+            {"path": ["divisions", "stations", "east_ls", "explicit_callsigns"], "label": "285 East Los Santos — Units", "kind": "list"},
+            {"path": ["divisions", "stations", "east_ls", "districts"], "label": "285 East Los Santos — Districts", "kind": "list"},
+        ]
+        unit_hint = "Comma-separated, e.g. 113A, 117K1, 282T1, 285, 289F1, 110D, 110S."
+        units_desc = (
+            "Set your LSSD unit callsigns (station and beat routing automatically maps your patrol area). "
+            "Features set to 'own' answer only your callsigns."
+        )
+        agency_fields = [
+            {"kind": "agency_cards", "label": "Active department template"},
+            {"path": ["ui", "wallpaper"], "label": "LSSD dashboard wallpaper", "kind": "wallpaper_choice",
+             "hint": "Saved independently for LSSD. 'Auto (Rotate All)' fades through assets/wallpapers/lssd/."},
+            {"path": ["dispatch_ai", "enabled"], "label": "Stateful Sheriff's Control Dispatch AI", "kind": "bool",
+             "hint": "Tracks 10-8 / 10-97 / 10-15 / 10-7 unit statuses, incidents, and assignments."},
+            {"path": ["dispatch_ai", "proactive_checks"], "label": "Proactive deputy status checks", "kind": "bool",
+             "hint": "Checks on Code 6 / 10-97 / Code 5 units automatically (deferred during 10-33 emergencies)."},
+            {"path": ["dispatch_ai", "code6_check_sec"], "label": "Code 6 / 10-97 status check interval (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "status_followup_sec"], "label": "Follow-up reminder interval (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "max_status_checks"], "label": "Checks before supervisor alert", "kind": "int"},
+            {"path": ["dispatch_ai", "unacked_call_sec"], "label": "Unacknowledged assignment timer (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "emergency_defer_sec"], "label": "Defer non-urgent checks in 10-33 (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "direct_assign_enabled"], "label": "Smart station unit assignment", "kind": "bool",
+             "hint": "Assigns 10-8 deputies in the district directly before falling back to area broadcasts."},
+        ]
+        ai_tac_label = "Refer priority calls to L-TAC / A-TAC"
+        ai_prompt_hint = "Saved independently per department. Edit freely without affecting other agency templates."
+        geo_call_card_label = "Parse Calls for Service / MDC call cards"
+        geo_panic_label = "React to 997 / 998 / 999 & panic buttons (Code 3)"
+        unit_fields = [
+            {"path": ["location", "callsigns"], "label": "Your LSSD callsigns", "kind": "list",
+             "hint": unit_hint},
+            {"path": ["flagging", "require_callsigns"], "label": "Strict callsign ownership", "kind": "bool"},
+            {"path": ["flagging", "skip_own_names"], "label": "Skip character names", "kind": "list"},
+            {"path": ["flagging", "radio_traffic"], "label": "Read base-channel deputy radio traffic", "kind": "bool"},
+            {"path": ["flagging", "ignore_channels"], "label": "Ignored chat channels", "kind": "list"},
+            {"path": ["flagging", "code_six", "enabled"], "label": "Acknowledge 10-97 / Code 6 / Code 5 / 77", "kind": "bool",
+             "hint": "Acknowledges deputy arrivals (10-97), investigations (Code 6), stakeouts (Code 5), and ambush cautions (Code 77)."},
+            {"path": ["flagging", "code_six", "scope"], "label": "10-97 / Code 6 applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "code_six", "detail"], "label": "10-97 / Code 6 detail level", "kind": "choice", "choices": ["detailed", "simple"]},
+            {"path": ["flagging", "code_seven", "enabled"], "label": "Acknowledge 10-7 / 10-6 (Out of Service / Busy)", "kind": "bool",
+             "hint": "Tracks deputies marking 10-7 (Out of Service) or 10-6 (Busy)."},
+            {"path": ["flagging", "code_seven", "scope"], "label": "10-7 / 10-6 applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "clear_ack", "enabled"], "label": "Acknowledge 10-8 / 10-98 / Code 4 / Code 14", "kind": "bool",
+             "hint": "Tracks 10-8 (In Service), 10-98 (Finished assignment), Code 4/4A/4N, and Code 14 scene closure."},
+            {"path": ["flagging", "clear_ack", "scope"], "label": "10-8 / Clear applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "cad_updates", "enabled"], "label": "Acknowledge CAD updates", "kind": "bool"},
+            {"path": ["flagging", "cad_updates", "scope"], "label": "CAD updates apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "opg", "enabled"], "label": "Acknowledge Tow / Public Works requests", "kind": "bool"},
+            {"path": ["flagging", "opg", "scope"], "label": "Tow requests apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "end_of_watch", "enabled"], "label": "Acknowledge End of Watch (10-7 Off Duty)", "kind": "bool"},
+            {"path": ["flagging", "end_of_watch", "scope"], "label": "End of Watch applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "out_status", "enabled"], "label": "Acknowledge 10-15 / 10-19 / Out Status", "kind": "bool",
+             "hint": "Tracks 10-15 (Prisoner in Custody), 10-19 (Returning to Location), and out to/at updates."},
+            {"path": ["flagging", "out_status", "scope"], "label": "10-15 / 10-19 / Out applies to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "responding", "enabled"], "label": "Acknowledge Routine / Code 3 responses", "kind": "bool",
+             "hint": "Acknowledges 'show me routine to last Call for service', 'en route routine', and Code 3 responses via SCC."},
+            {"path": ["flagging", "responding", "scope"], "label": "Responses apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "channel_request", "enabled"], "label": "Notify on L-TAC / A-TAC / Simplex requests (10-31)", "kind": "bool",
+             "hint": "Alerts your unit when another deputy requests you on a channel (e.g. '117A requesting 113A to L-TAC 1')."},
+            {"path": ["flagging", "channel_request", "scope"], "label": "Channel requests apply to", "kind": "choice", "choices": ["own", "all"]},
+        ]
+        mdc_desc = (
+            "OPTIONAL and OFF by default. Reads 10-28 (wants and warrants check) and plate runs in radio chat and queries "
+            "GTA World's Web MDC read-only using your own browser login session (DPAPI encrypted)."
+        )
+        mdc_standby_label = "Speak '10-4, standby' immediately"
+        calls_word = "Calls for Service"
+    else:
+        div_desc = (
+            "Configurable LSPD station, beat range, callsign, and Reporting District (RD) routing for "
+            "South Central, West Valley, and Vinewood. Division supervisors (2A/L60-80) cover all divisions."
+        )
+        div_choices = ["auto", "all", "south_central", "west_valley", "vinewood"]
+        div_fields = [
             {"path": ["divisions", "enabled"], "label": "Enable Station / Division routing", "kind": "bool",
              "hint": "Maps callsigns, beat series, and locations to areas and builds station-prefixed 4-digit RDs."},
             {"path": ["divisions", "patrol_filter"], "label": "Patrol area dispatch filter", "kind": "choice",
              "choices": ["all", "assigned_plus_priority", "assigned_only"],
              "hint": "all = hear every division; assigned_plus_priority = routine calls in your division + Code 3 citywide; assigned_only = your division only (panic always bypasses)."},
             {"path": ["divisions", "active_division"], "label": "Active patrol division", "kind": "choice",
-             "choices": ["auto", "all", "south_central", "west_valley", "vinewood"],
+             "choices": div_choices,
              "hint": "auto infers your division from your callsign's beat range or explicit mapping."},
             {"path": ["divisions", "announce_division"], "label": "Announce division in call-outs", "kind": "bool",
              "hint": "Opens dispatches with 'All West Valley units...' when the call's division is known."},
@@ -287,173 +347,254 @@ SETTINGS_CATEGORIES = [
              "hint": "e.g. 50 - 59 (2A/L50..57, 2S/SL51..52)."},
             {"path": ["divisions", "stations", "vinewood", "explicit_callsigns"], "label": "Vinewood — Explicit callsigns", "kind": "list"},
             {"path": ["divisions", "stations", "vinewood", "districts"], "label": "Vinewood — Districts", "kind": "list"},
-        ],
-    ),
-    (
-        "voice",
-        "Voice & TTS",
-        "mic",
-        "Neural dispatcher voice provider, ElevenLabs v4 model selection with live API model fetch, "
-        "alert tones, and pronunciation controls. Radio DSP shaping lives in Settings > Radio Audio.",
-        [
-            {"path": ["tts", "provider"], "label": "Voice provider", "kind": "choice",
-             "choices": ["edge", "elevenlabs", "pyttsx3", "google"]},
-            {"path": ["tts", "edge", "voice"], "label": "Edge neural voice", "kind": "choice",
-             "choices": EDGE_VOICES},
-            {"path": ["tts", "edge", "rate"], "label": "Edge speaking rate", "kind": "text",
-             "hint": "Examples: +0%, +8%, -5%."},
-            {"path": ["tts", "speak_digits"], "label": "Speak numbers digit-by-digit", "kind": "bool"},
-            {"path": ["tts", "normalize_audio"], "label": "Normalize audio loudness", "kind": "bool"},
-            {"path": ["tts", "allow_fallback"], "label": "Allow voice fallback on error", "kind": "bool"},
-            {"path": ["tts", "elevenlabs", "api_key"], "label": "ElevenLabs API key", "kind": "secret"},
-            {"path": ["tts", "elevenlabs", "voice_id"], "label": "ElevenLabs voice ID", "kind": "text"},
-            {"path": ["tts", "elevenlabs", "model_id"], "label": "ElevenLabs model", "kind": "elevenlabs_model",
-             "hint": "Default: eleven_v4. Click Fetch Models to pull all TTS models enabled on your account."},
-            {"path": ["tts", "elevenlabs", "stability"], "label": "ElevenLabs stability", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["tts", "elevenlabs", "similarity_boost"], "label": "ElevenLabs similarity", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["tts", "google", "voice_name"], "label": "Google Cloud voice", "kind": "choice",
-             "choices": GOOGLE_VOICES},
-            {"path": ["alert", "enabled"], "label": "Play alert tone before call-outs", "kind": "bool"},
-            {"path": ["alert", "scope"], "label": "Alert tone triggers on", "kind": "choice",
-             "choices": ["all", "priorities"]},
-            {"path": ["alert", "volume"], "label": "Alert tone volume", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["alert", "gap_ms"], "label": "Gap after alert (ms)", "kind": "int"},
-            {"path": ["alert", "path"], "label": "Custom alert audio file", "kind": "file",
-             "filetypes": [("Audio", ".wav .mp3 .ogg .flac"), ("All files", "*.*")]},
-        ],
-    ),
-    (
-        "radio_audio",
-        "Radio Audio",
-        "radio",
-        "Local police radio DSP filtering, speaker presence EQ, AGC compression, and PTT key-up tone.",
-        [
-            {"kind": "radio_preview_bar", "label": "Live preview"},
-            {"path": ["radiofx", "enabled"], "label": "Enable radio DSP processing", "kind": "bool"},
-            {"path": ["radiofx", "key_click"], "label": "PTT key-up tone", "kind": "bool",
-             "hint": "Plays the radio key-up tone before each broadcast (alert beeps remain clean)."},
-            {"path": ["radiofx", "filter_strength"], "label": "Filter & speaker strength", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["radiofx", "compression"], "label": "AGC compression", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["radiofx", "ptt_intensity"], "label": "PTT key-up volume", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["radiofx", "interference"], "label": "Interference / channel noise", "kind": "slider", "from": 0.0, "to": 1.0},
-            {"path": ["radiofx", "volume"], "label": "Radio output gain", "kind": "slider", "from": 0.2, "to": 1.4},
-            {"path": ["playback", "volume"], "label": "Master playback volume", "kind": "slider", "from": 0.0, "to": 1.2},
-            {"path": ["playback", "device"], "label": "Audio output device", "kind": "audio_device"},
-            {"path": ["playback", "max_queue"], "label": "Max queued broadcasts", "kind": "int"},
-        ],
-    ),
-    (
-        "ai_brain",
-        "Dispatch AI & Brain",
-        "chip",
-        "The deterministic offline Brain filters OOC chatter, pranks, and duplicates, tracks active "
-        "units, and promotes escalating updates. Dispatch AI optionally rewrites calls via OpenAI or Groq.",
-        [
-            {"path": ["brain", "enabled"], "label": "Enable smart Brain filter", "kind": "bool"},
-            {"path": ["brain", "threshold"], "label": "Broadcast score threshold", "kind": "int"},
-            {"path": ["brain", "priority_threshold"], "label": "Priority (Code 3) threshold", "kind": "int"},
-            {"path": ["brain", "repeat_window_sec"], "label": "Duplicate cooldown (sec)", "kind": "int"},
-            {"path": ["brain", "require_location"], "label": "Require usable location", "kind": "bool"},
-            {"path": ["brain", "log_decisions"], "label": "Log Brain suppressions", "kind": "bool"},
-            {"path": ["llm", "enabled"], "label": "Enable LSPD dispatch builder / AI", "kind": "bool"},
-            {"path": ["llm", "emergency_only"], "label": "Emergencies only (skip landline)", "kind": "bool"},
-            {"path": ["llm", "tac_referral"], "label": "Refer priority calls to TAC-1", "kind": "bool"},
-            {"path": ["llm", "repeat_location"], "label": "LSPD double-call location", "kind": "bool"},
-            {"path": ["llm", "base_url"], "label": "AI API Base URL", "kind": "text",
-             "hint": "OpenAI: https://api.openai.com/v1  |  Groq (free): https://api.groq.com/openai/v1"},
-            {"path": ["llm", "model"], "label": "AI model", "kind": "text"},
-            {"path": ["llm", "api_key"], "label": "AI API key (blank = free offline)", "kind": "secret"},
-            {"path": ["llm", "reasoning_effort"], "label": "Reasoning effort", "kind": "choice",
-             "choices": ["low", "medium", "high"]},
-            {"path": ["llm", "timeout"], "label": "AI timeout (seconds)", "kind": "int"},
-        ],
-    ),
-    (
-        "geo_alarms",
-        "Geography & Alarms",
-        "bell",
-        "San Andreas street/district typo correction, 4-digit RD speech, and Security Firm "
-        "property / vehicle alarm parsing (maps GTA V spawn codes cleanly).",
-        [
-            {"path": ["geo", "enabled"], "label": "Enable San Andreas gazetteer", "kind": "bool"},
-            {"path": ["geo", "correct_typos"], "label": "Auto-fix caller street typos", "kind": "bool"},
-            {"path": ["geo", "threshold"], "label": "Typo match confidence", "kind": "slider", "from": 0.65, "to": 0.95},
-            {"path": ["geo", "speak_rd"], "label": "Announce 4-digit Reporting District (RD)", "kind": "bool"},
-            {"path": ["flagging", "alarms", "enabled"], "label": "Flag property & hold-up alarms", "kind": "bool"},
-            {"path": ["flagging", "alarms", "vehicle"], "label": "Flag Security Firm vehicle alarms", "kind": "bool"},
-            {"path": ["flagging", "call_block", "enabled"], "label": "Parse 911 / MDC call cards", "kind": "bool"},
-            {"path": ["flagging", "panic_button"], "label": "React to officer panic buttons (Code 3)", "kind": "bool"},
-        ],
-    ),
-    (
-        "units",
-        "Unit Traffic & Call Signs",
-        "shield",
-        "Set your LSPD unit call signs (beat numbers automatically map your patrol division). "
-        "Features set to 'own' answer only your call signs.",
-        [
-            {"path": ["location", "callsigns"], "label": "Your unit call signs", "kind": "list",
-             "hint": "Comma-separated, e.g. 2L41, 2A31, 2SL42, 2Q21, 2A55."},
-            {"path": ["flagging", "require_callsigns"], "label": "Strict call sign ownership", "kind": "bool"},
+        ]
+        unit_hint = "Comma-separated, e.g. 2L41, 2A31, 2SL42, 2W14, 2Q21."
+        units_desc = (
+            f"Set your {short} unit callsigns (station/beat routing automatically maps your patrol division). "
+            "Features set to 'own' answer only your callsigns."
+        )
+        agency_fields = [
+            {"kind": "agency_cards", "label": "Active department template"},
+            {"path": ["ui", "wallpaper"], "label": "LSPD dashboard wallpaper", "kind": "wallpaper_choice",
+             "hint": "Saved independently for LSPD. 'Auto (Rotate All)' fades through assets/wallpapers/lspd/."},
+            {"path": ["dispatch_ai", "enabled"], "label": "Stateful operational Dispatch AI", "kind": "bool",
+             "hint": "Tracks active units, patrol availability, incidents, and assignments."},
+            {"path": ["dispatch_ai", "proactive_checks"], "label": "Proactive unit status checks", "kind": "bool",
+             "hint": "Checks on Code 6 units automatically after the timer expires (deferred during emergencies)."},
+            {"path": ["dispatch_ai", "code6_check_sec"], "label": "Code 6 status check interval (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "status_followup_sec"], "label": "Follow-up reminder interval (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "max_status_checks"], "label": "Checks before supervisor alert", "kind": "int"},
+            {"path": ["dispatch_ai", "unacked_call_sec"], "label": "Unacknowledged assignment timer (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "emergency_defer_sec"], "label": "Defer non-urgent checks in emergency (sec)", "kind": "int"},
+            {"path": ["dispatch_ai", "direct_assign_enabled"], "label": "Smart district unit assignment", "kind": "bool",
+             "hint": "Assigns available units in the district directly before falling back to open broadcasts."},
+        ]
+        ai_tac_label = "Refer priority calls to L-TAC 1"
+        ai_prompt_hint = "Saved independently per department. Edit freely without affecting other agency templates."
+        geo_call_card_label = "Parse 911 / MDC call cards"
+        geo_panic_label = "React to 11-99 / panic buttons (Code 3)"
+        unit_fields = [
+            {"path": ["location", "callsigns"], "label": "Your LSPD callsigns", "kind": "list",
+             "hint": unit_hint},
+            {"path": ["flagging", "require_callsigns"], "label": "Strict callsign ownership", "kind": "bool"},
             {"path": ["flagging", "skip_own_names"], "label": "Skip character names", "kind": "list"},
             {"path": ["flagging", "radio_traffic"], "label": "Read unit base-channel radio traffic", "kind": "bool"},
             {"path": ["flagging", "ignore_channels"], "label": "Ignored chat channels", "kind": "list"},
-            {"path": ["flagging", "code_six", "enabled"], "label": "Acknowledge Code 6", "kind": "bool"},
+            {"path": ["flagging", "code_six", "enabled"], "label": "Acknowledge Code 6 (6 / 6A / 6C / 6G / 6M)", "kind": "bool",
+             "hint": "Handles Code 6 investigations plus 6A (additional), 6C (felony/high risk), 6G (gang), and 6M."},
             {"path": ["flagging", "code_six", "scope"], "label": "Code 6 applies to", "kind": "choice", "choices": ["own", "all"]},
             {"path": ["flagging", "code_six", "detail"], "label": "Code 6 detail level", "kind": "choice", "choices": ["detailed", "simple"]},
-            {"path": ["flagging", "code_seven", "enabled"], "label": "Acknowledge Code 7", "kind": "bool"},
+            {"path": ["flagging", "code_seven", "enabled"], "label": "Acknowledge Code 7 (Break)", "kind": "bool"},
             {"path": ["flagging", "code_seven", "scope"], "label": "Code 7 applies to", "kind": "choice", "choices": ["own", "all"]},
-            {"path": ["flagging", "clear_ack", "enabled"], "label": "Acknowledge Clear / Start of Watch", "kind": "bool"},
+            {"path": ["flagging", "clear_ack", "enabled"], "label": "Acknowledge Clear / In Service", "kind": "bool"},
             {"path": ["flagging", "clear_ack", "scope"], "label": "Clear applies to", "kind": "choice", "choices": ["own", "all"]},
             {"path": ["flagging", "cad_updates", "enabled"], "label": "Acknowledge CAD updates", "kind": "bool"},
             {"path": ["flagging", "cad_updates", "scope"], "label": "CAD updates apply to", "kind": "choice", "choices": ["own", "all"]},
-            {"path": ["flagging", "opg", "enabled"], "label": "Acknowledge OPG (tow / flatbed)", "kind": "bool"},
+            {"path": ["flagging", "opg", "enabled"], "label": "Acknowledge OPG (Official Police Garage tow)", "kind": "bool"},
             {"path": ["flagging", "opg", "scope"], "label": "OPG applies to", "kind": "choice", "choices": ["own", "all"]},
-            {"path": ["flagging", "end_of_watch", "enabled"], "label": "Acknowledge End of Watch", "kind": "bool"},
+            {"path": ["flagging", "end_of_watch", "enabled"], "label": "Acknowledge End of Watch (EOW)", "kind": "bool"},
             {"path": ["flagging", "end_of_watch", "scope"], "label": "EOW applies to", "kind": "choice", "choices": ["own", "all"]},
             {"path": ["flagging", "out_status", "enabled"], "label": "Acknowledge Out to / Out at", "kind": "bool"},
             {"path": ["flagging", "out_status", "scope"], "label": "Out status applies to", "kind": "choice", "choices": ["own", "all"]},
-        ],
-    ),
-    (
-        "mdc",
-        "MDC Lookup",
-        "search",
-        "OPTIONAL and OFF by default. Reads Code 10 (name) and plate runs in radio chat and queries "
-        "GTA World's Web MDC read-only using your own browser login session (DPAPI encrypted).",
-        [
-            {"kind": "action_mdc", "label": "Web MDC session"},
-            {"kind": "action_mdc_toggle", "label": "MDC lookup master switch"},
-            {"path": ["mdc_lookup", "scope"], "label": "Lookups apply to", "kind": "choice", "choices": ["own", "all"]},
-            {"path": ["mdc_lookup", "standby_ack"], "label": "Speak 'Copy, standby' immediately", "kind": "bool"},
-            {"path": ["mdc_lookup", "ai_read_page"], "label": "AI direct page reader", "kind": "bool"},
-            {"path": ["mdc_lookup", "cooldown_sec"], "label": "Cooldown between lookups (sec)", "kind": "int"},
-            {"path": ["mdc_lookup", "response_channel"], "label": "Response channel label", "kind": "text"},
-            {"path": ["mdc_lookup", "name_patterns"], "label": "Name lookup regex patterns", "kind": "lines"},
-            {"path": ["mdc_lookup", "plate_patterns"], "label": "Plate lookup regex patterns", "kind": "lines"},
-        ],
-    ),
-    (
-        "app",
-        "Hotkeys & System",
-        "settings",
-        "Global Start/Stop hotkeys while GTA V is focused, appearance theme, tray mode, secure bug "
-        "report relay endpoint, and update check settings.",
-        [
-            {"path": ["hotkeys", "enabled"], "label": "Enable global hotkeys", "kind": "bool"},
-            {"path": ["hotkeys", "start"], "label": "Start relay hotkey", "kind": "hotkey"},
-            {"path": ["hotkeys", "stop"], "label": "Stop relay hotkey", "kind": "hotkey"},
-            {"path": ["ui", "theme"], "label": "Appearance theme", "kind": "choice", "choices": ["dark", "light"]},
-            {"path": ["ui", "minimize_to_tray"], "label": "Minimize to system tray", "kind": "bool"},
-            {"path": ["ui", "recent_limit"], "label": "Max recent calls shown", "kind": "int"},
-            {"path": ["ui", "debug"], "label": "Debug mode (verbose diagnostics)", "kind": "bool"},
-            {"path": ["reporting", "endpoint_url"], "label": "Secure report relay URL (optional)", "kind": "text",
-             "hint": "Your deployed Cloudflare Worker URL (server/bug_report_worker.js). Never enter a Discord webhook here."},
-            {"path": ["updates", "enabled"], "label": "Allow GitHub update checks", "kind": "bool"},
-            {"path": ["updates", "check_on_start"], "label": "Check for updates on launch", "kind": "bool"},
-        ],
-    ),
-]
+            {"path": ["flagging", "responding", "enabled"], "label": "Acknowledge En Route / Responding (Code 2 / Code 3)", "kind": "bool",
+             "hint": "Acknowledges unit en route Code 2 and Code 3 responses."},
+            {"path": ["flagging", "responding", "scope"], "label": "Responses apply to", "kind": "choice", "choices": ["own", "all"]},
+            {"path": ["flagging", "channel_request", "enabled"], "label": "Notify on Simplex / TAC channel requests", "kind": "bool",
+             "hint": "Alerts your unit when another unit requests you on Simplex or L-TAC (e.g. '2A44 requesting 25T15 to SIMPLEX-1')."},
+            {"path": ["flagging", "channel_request", "scope"], "label": "Simplex / TAC requests apply to", "kind": "choice", "choices": ["own", "all"]},
+        ]
+        mdc_desc = (
+            "OPTIONAL and OFF by default. Reads Code 10 (wants/name) and plate runs in radio chat and queries "
+            "GTA World's Web MDC read-only using your own browser login session (DPAPI encrypted)."
+        )
+        mdc_standby_label = "Speak 'Copy, standby' immediately"
+        calls_word = "911 calls"
+
+    return [
+        (
+            "agency",
+            "Agency & Dispatch AI",
+            "shield",
+            "Switch department template (LSPD vs LSSD) for independent callsigns, wallpapers, "
+            "radio codes, station routing, branding, theme, and proactive status checks.",
+            agency_fields,
+        ),
+        (
+            "input",
+            "Input & Capture",
+            "scan",
+            "Connects read-only to FiveM's local NUI debug port or watches the Chat Log Assistant / "
+            "RAGE MP .storage file. Never touches game memory or writes back to GTA V.",
+            [
+                {"kind": "action_input", "label": "Chat source"},
+                {"path": ["input_source", "capture"], "label": "FiveM direct live capture", "kind": "choice",
+                 "choices": ["auto", "off"],
+                 "hint": "auto reads FiveM chat directly with zero extra software. Set to off to read only a log file."},
+                {"path": ["input_source", "source"], "label": "Fallback log type", "kind": "choice",
+                 "choices": ["auto", "fivem", "ragemp"]},
+                {"path": ["input_source", "path"], "label": "Custom log file path", "kind": "text",
+                 "hint": r"Leave blank to auto-detect (%LOCALAPPDATA%\GTAW-Log-Parser-FiveM\current-session.txt)."},
+                {"path": ["input_source", "auto_detect"], "label": "Auto-detect file on start", "kind": "bool"},
+                {"path": ["input_source", "use_watchdog"], "label": "Instant file notifications", "kind": "bool"},
+                {"path": ["input_source", "poll_interval"], "label": "Poll interval (seconds)", "kind": "float"},
+                {"path": ["input_source", "debounce_ms"], "label": "Settle delay (ms)", "kind": "int"},
+                {"path": ["input_source", "retry_attempts"], "label": "Read retries", "kind": "int"},
+                {"path": ["ui", "open_monitor"], "label": "Open app window on", "kind": "monitor"},
+            ],
+        ),
+        (
+            "divisions",
+            "Stations & Patrol Areas",
+            "pin",
+            div_desc,
+            div_fields,
+        ),
+        (
+            "voice",
+            "Voice & TTS",
+            "mic",
+            "Neural dispatcher voice provider, ElevenLabs v4 model selection with live API model fetch, "
+            "alert tones, and natural callsign / penal-code pronunciation. Radio DSP lives in Radio Audio.",
+            [
+                {"path": ["tts", "provider"], "label": "Voice provider", "kind": "choice",
+                 "choices": ["edge", "elevenlabs", "pyttsx3", "google"]},
+                {"path": ["tts", "edge", "voice"], "label": "Edge neural voice", "kind": "choice",
+                 "choices": EDGE_VOICES},
+                {"path": ["tts", "edge", "rate"], "label": "Edge speaking rate", "kind": "text",
+                 "hint": "Examples: +0%, +8%, -5%."},
+                {"path": ["tts", "speak_digits"], "label": "Natural radio & penal code speech", "kind": "bool"},
+                {"path": ["tts", "normalize_audio"], "label": "Normalize audio loudness", "kind": "bool"},
+                {"path": ["tts", "allow_fallback"], "label": "Allow voice fallback on error", "kind": "bool"},
+                {"path": ["tts", "elevenlabs", "api_key"], "label": "ElevenLabs API key", "kind": "secret"},
+                {"path": ["tts", "elevenlabs", "voice_id"], "label": "ElevenLabs voice ID", "kind": "text"},
+                {"path": ["tts", "elevenlabs", "model_id"], "label": "ElevenLabs model", "kind": "elevenlabs_model",
+                 "hint": "Default: eleven_v4. Click Fetch Models to pull all TTS models enabled on your account."},
+                {"path": ["tts", "elevenlabs", "stability"], "label": "ElevenLabs stability", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["tts", "elevenlabs", "similarity_boost"], "label": "ElevenLabs similarity", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["tts", "google", "voice_name"], "label": "Google Cloud voice", "kind": "choice",
+                 "choices": GOOGLE_VOICES},
+                {"path": ["alert", "enabled"], "label": "Play alert tone before call-outs", "kind": "bool"},
+                {"path": ["alert", "scope"], "label": "Alert tone triggers on", "kind": "choice",
+                 "choices": ["all", "priorities"]},
+                {"path": ["alert", "volume"], "label": "Alert tone volume", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["alert", "gap_ms"], "label": "Gap after alert (ms)", "kind": "int"},
+                {"path": ["alert", "path"], "label": "Custom alert audio file", "kind": "file",
+                 "filetypes": [("Audio", ".wav .mp3 .ogg .flac"), ("All files", "*.*")]},
+            ],
+        ),
+        (
+            "radio_audio",
+            "Radio Audio",
+            "radio",
+            "Local police radio DSP filtering, speaker presence EQ, AGC compression, and PTT key-up tone.",
+            [
+                {"kind": "radio_preview_bar", "label": "Live preview"},
+                {"path": ["radiofx", "enabled"], "label": "Enable radio DSP processing", "kind": "bool"},
+                {"path": ["radiofx", "key_click"], "label": "PTT key-up tone", "kind": "bool",
+                 "hint": "Plays the radio key-up tone before each broadcast (alert beeps remain clean)."},
+                {"path": ["radiofx", "filter_strength"], "label": "Filter & speaker strength", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["radiofx", "compression"], "label": "AGC compression", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["radiofx", "ptt_intensity"], "label": "PTT key-up volume", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["radiofx", "interference"], "label": "Interference / channel noise", "kind": "slider", "from": 0.0, "to": 1.0},
+                {"path": ["radiofx", "volume"], "label": "Radio output gain", "kind": "slider", "from": 0.2, "to": 1.4},
+                {"path": ["playback", "volume"], "label": "Master playback volume", "kind": "slider", "from": 0.0, "to": 1.2},
+                {"path": ["playback", "device"], "label": "Audio output device", "kind": "audio_device"},
+                {"path": ["playback", "max_queue"], "label": "Max queued broadcasts", "kind": "int"},
+            ],
+        ),
+        (
+            "ai_brain",
+            "Brain & Language Model",
+            "chip",
+            "The deterministic offline Brain filters OOC chatter, pranks, and duplicates, tracks active "
+            "units, and promotes escalating updates. Dispatch AI optionally rewrites calls via OpenAI or Groq.",
+            [
+                {"path": ["brain", "enabled"], "label": "Enable smart Brain filter", "kind": "bool"},
+                {"path": ["brain", "threshold"], "label": "Broadcast score threshold", "kind": "int"},
+                {"path": ["brain", "priority_threshold"], "label": "Priority (Code 3) threshold", "kind": "int"},
+                {"path": ["brain", "repeat_window_sec"], "label": "Duplicate cooldown (sec)", "kind": "int"},
+                {"path": ["brain", "require_location"], "label": "Require usable location", "kind": "bool"},
+                {"path": ["brain", "log_decisions"], "label": "Log Brain suppressions", "kind": "bool"},
+                {"path": ["llm", "enabled"], "label": f"Enable {short} dispatch builder / AI", "kind": "bool"},
+                {"path": ["llm", "emergency_only"], "label": f"Emergencies only (skip non-urgent {calls_word})", "kind": "bool"},
+                {"path": ["llm", "tac_referral"], "label": ai_tac_label, "kind": "bool"},
+                {"path": ["llm", "repeat_location"], "label": f"{short} double-call location", "kind": "bool"},
+                {"path": ["llm", "base_url"], "label": "AI API Base URL", "kind": "text",
+                 "hint": "OpenAI: https://api.openai.com/v1  |  Groq (free): https://api.groq.com/openai/v1"},
+                {"path": ["llm", "model"], "label": "AI model", "kind": "text"},
+                {"path": ["llm", "api_key"], "label": "AI API key (blank = free offline)", "kind": "secret"},
+                {"path": ["llm", "reasoning_effort"], "label": "Reasoning effort", "kind": "choice",
+                 "choices": ["low", "medium", "high"]},
+                {"path": ["llm", "timeout"], "label": "AI timeout (seconds)", "kind": "int"},
+                {"path": ["llm", "system_prompt"], "label": f"{short} Dispatch AI system prompt", "kind": "multiline",
+                 "hint": ai_prompt_hint},
+            ],
+        ),
+        (
+            "geo_alarms",
+            "Geography & Alarms",
+            "bell",
+            "San Andreas street/district typo correction, 4-digit RD speech, and Security Firm "
+            "property / vehicle alarm parsing (maps GTA V spawn codes cleanly).",
+            [
+                {"path": ["geo", "enabled"], "label": "Enable San Andreas gazetteer", "kind": "bool"},
+                {"path": ["geo", "correct_typos"], "label": "Auto-fix caller street typos", "kind": "bool"},
+                {"path": ["geo", "threshold"], "label": "Typo match confidence", "kind": "slider", "from": 0.65, "to": 0.95},
+                {"path": ["geo", "speak_rd"], "label": "Announce 4-digit Reporting District (RD)", "kind": "bool"},
+                {"path": ["flagging", "alarms", "enabled"], "label": "Flag property & hold-up alarms", "kind": "bool"},
+                {"path": ["flagging", "alarms", "vehicle"], "label": "Flag Security Firm vehicle alarms", "kind": "bool"},
+                {"path": ["flagging", "call_block", "enabled"], "label": geo_call_card_label, "kind": "bool"},
+                {"path": ["flagging", "panic_button"], "label": geo_panic_label, "kind": "bool"},
+            ],
+        ),
+        (
+            "units",
+            "Unit Traffic & Call Signs",
+            "shield",
+            units_desc,
+            unit_fields,
+        ),
+        (
+            "mdc",
+            "MDC Lookup",
+            "search",
+            mdc_desc,
+            [
+                {"kind": "action_mdc", "label": "Web MDC session"},
+                {"kind": "action_mdc_toggle", "label": "MDC lookup master switch"},
+                {"path": ["mdc_lookup", "scope"], "label": "Lookups apply to", "kind": "choice", "choices": ["own", "all"]},
+                {"path": ["mdc_lookup", "standby_ack"], "label": mdc_standby_label, "kind": "bool"},
+                {"path": ["mdc_lookup", "ai_read_page"], "label": "AI direct page reader", "kind": "bool"},
+                {"path": ["mdc_lookup", "cooldown_sec"], "label": "Cooldown between lookups (sec)", "kind": "int"},
+                {"path": ["mdc_lookup", "response_channel"], "label": "Response channel label", "kind": "text"},
+                {"path": ["mdc_lookup", "name_patterns"], "label": "Name lookup regex patterns", "kind": "lines"},
+                {"path": ["mdc_lookup", "plate_patterns"], "label": "Plate lookup regex patterns", "kind": "lines"},
+            ],
+        ),
+        (
+            "app",
+            "Hotkeys & System",
+            "settings",
+            "Global Start/Stop hotkeys while GTA V is focused, appearance theme, tray mode, secure bug "
+            "report relay endpoint, and update check settings.",
+            [
+                {"path": ["hotkeys", "enabled"], "label": "Enable global hotkeys", "kind": "bool"},
+                {"path": ["hotkeys", "start"], "label": "Start relay hotkey", "kind": "hotkey"},
+                {"path": ["hotkeys", "stop"], "label": "Stop relay hotkey", "kind": "hotkey"},
+                {"path": ["ui", "theme"], "label": "Appearance theme", "kind": "choice", "choices": ["dark", "light"]},
+                {"path": ["ui", "minimize_to_tray"], "label": "Minimize to system tray", "kind": "bool"},
+                {"path": ["ui", "recent_limit"], "label": "Max recent calls shown", "kind": "int"},
+                {"path": ["ui", "debug"], "label": "Debug mode (verbose diagnostics)", "kind": "bool"},
+                {"path": ["reporting", "endpoint_url"], "label": "Secure report relay URL (optional)", "kind": "text",
+                 "hint": "Your deployed Cloudflare Worker URL (server/bug_report_worker.js). Never enter a Discord webhook here."},
+                {"path": ["updates", "enabled"], "label": "Allow GitHub update checks", "kind": "bool"},
+                {"path": ["updates", "check_on_start"], "label": "Check for updates on launch", "kind": "bool"},
+            ],
+        ),
+    ]
+
+
+SETTINGS_CATEGORIES = _build_settings_categories()
 
 
 class WallpaperHeroBanner(tk.Canvas):
@@ -466,9 +607,13 @@ class WallpaperHeroBanner(tk.Canvas):
         "wallpaper_3.jpg": 0.56,
         "wallpaper_4.jpg": 0.0,
         "wallpaper_5.jpg": 0.02,
+        "sd_wallpaper_1.png": 0.36,
+        "sd_wallpaper_2.png": 0.36,
+        "sd_wallpaper_3.png": 0.36,
+        "sd_wallpaper_4.png": 0.36,
     }
 
-    def __init__(self, parent, height: int = 440, on_quick_start=None, **kwargs):
+    def __init__(self, parent, height: int = 440, on_quick_start=None, agency_id: str | None = None, selected_wallpaper: str = "auto", **kwargs):
         super().__init__(
             parent,
             height=height,
@@ -480,8 +625,11 @@ class WallpaperHeroBanner(tk.Canvas):
         self._ch = height
         self._cw = 950
         self._on_quick_start = on_quick_start
+        self._agency_id = str(agency_id or (agency.active_agency_id() if agency is not None else "lspd")).lower().strip()
+        self._selected_wallpaper = str(selected_wallpaper or "auto").strip() or "auto"
         self._raw_images: list["Image.Image"] = []
         self._raw_names: list[str] = []
+        self._raw_orig_names: list[str] = []
         self._scaled_cache: dict[tuple[int, int, int], "Image.Image"] = {}
         self._idx = 0
         self._next_idx = 0
@@ -498,14 +646,16 @@ class WallpaperHeroBanner(tk.Canvas):
         self.bind("<Configure>", self._on_configure)
         self.bind("<Button-1>", self._on_click)
         self._render_current()
-        if len(self._raw_images) > 1:
+        if self._selected_wallpaper.lower() == "auto" and len(self._raw_images) > 1:
             self._schedule_hold()
 
     def _wallpaper_dir(self) -> str:
+        if agency is not None and hasattr(agency, "agency_wallpaper_dir"):
+            return agency.agency_wallpaper_dir(self._agency_id)
         if app_paths is not None:
-            return app_paths.resource_path("assets", "wallpapers")
+            return app_paths.resource_path("assets", "wallpapers", self._agency_id)
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return os.path.join(base, "assets", "wallpapers")
+        return os.path.join(base, "assets", "wallpapers", self._agency_id)
 
     def _load_wallpapers(self) -> None:
         if not _PIL:
@@ -517,21 +667,39 @@ class WallpaperHeroBanner(tk.Canvas):
         files = sorted(
             os.path.join(folder, f)
             for f in os.listdir(folder)
-            if f.lower().endswith(exts)
+            if os.path.isfile(os.path.join(folder, f)) and f.lower().endswith(exts)
         )
         for path in files:
             try:
                 im = Image.open(path).convert("RGB")
+                bname = os.path.basename(path)
                 self._raw_images.append(im)
-                self._raw_names.append(os.path.basename(path).lower())
+                self._raw_names.append(bname.lower())
+                self._raw_orig_names.append(bname)
             except Exception:
                 continue
+        sel_low = self._selected_wallpaper.lower()
+        if sel_low != "auto" and sel_low in self._raw_names:
+            self._idx = self._raw_names.index(sel_low)
+
+    def set_wallpaper_selection(self, choice: str | None) -> None:
+        self._selected_wallpaper = str(choice or "auto").strip() or "auto"
+        sel_low = self._selected_wallpaper.lower()
+        if sel_low == "auto":
+            if self._active and len(self._raw_images) > 1 and self._hold_job is None and self._fade_job is None:
+                self._schedule_hold()
+            return
+        if sel_low in self._raw_names:
+            self._cancel_timers()
+            self._idx = self._raw_names.index(sel_low)
+            self._next_idx = self._idx
+            self._render_current()
 
     def set_active(self, active: bool) -> None:
         self._active = bool(active)
         if not self._active:
             self._cancel_timers()
-        elif len(self._raw_images) > 1 and self._hold_job is None and self._fade_job is None:
+        elif self._selected_wallpaper.lower() == "auto" and len(self._raw_images) > 1 and self._hold_job is None and self._fade_job is None:
             self._schedule_hold()
 
     def set_status(self, running: bool, speaking: bool) -> None:
@@ -552,7 +720,7 @@ class WallpaperHeroBanner(tk.Canvas):
 
     def _schedule_hold(self) -> None:
         self._cancel_timers()
-        if self._active and len(self._raw_images) > 1:
+        if self._active and self._selected_wallpaper.lower() == "auto" and len(self._raw_images) > 1:
             self._hold_job = self.after(self.HOLD_MS, self._begin_fade)
 
     def _begin_fade(self, target_idx: int | None = None) -> None:
@@ -625,7 +793,10 @@ class WallpaperHeroBanner(tk.Canvas):
         cropped = resized.crop((left, top, left + cw, top + ch))
         arr = np.asarray(cropped, dtype=np.float32).copy()
 
-        obs = np.array([6.0, 9.0, 17.0], dtype=np.float32)
+        ag = agency.active_agency() if agency is not None else {}
+        ic = ag.get("icon_colors") or {}
+        obs_rgb = ic.get("hero_obs", (6.0, 9.0, 17.0))
+        obs = np.array(obs_rgb, dtype=np.float32)
 
         scrim_w = min(cw, max(1, int(cw * 0.56)))
         sx = np.linspace(1.0, 0.0, scrim_w, dtype=np.float32)
@@ -669,8 +840,16 @@ class WallpaperHeroBanner(tk.Canvas):
 
     def _draw_overlay_text(self) -> None:
         self.delete("overlay")
+        ag = agency.active_agency() if agency is not None else {}
+        ic = ag.get("icon_colors") or {}
+        accent_c = ic.get("hero_accent", "#38bdf8")
+        ver_c = ic.get("hero_version", "#3b82f6")
+        sub_txt = ag.get("subtitle", "Local LSPD radio dispatch companion for GTA World FiveM.")
+        cta_bg = ic.get("hero_cta_bg", "#0d1b33")
+        cta_border = ic.get("hero_cta_border", "#24406b")
+
         x0 = 32
-        self.create_rectangle(x0, 128, x0 + 44, 132, fill="#38bdf8", outline="", tags="overlay")
+        self.create_rectangle(x0, 128, x0 + 44, 132, fill=accent_c, outline="", tags="overlay")
 
         self.create_text(
             x0 + 2, 152, anchor="nw", text="911 Dispatch Relay",
@@ -688,9 +867,8 @@ class WallpaperHeroBanner(tk.Canvas):
         )
         self.create_text(
             vx, 150, anchor="nw", text=f"v{APP_VERSION}",
-            fill="#3b82f6", font=("Segoe UI", 28, "bold"), tags="overlay",
+            fill=ver_c, font=("Segoe UI", 28, "bold"), tags="overlay",
         )
-        sub_txt = "Local LSPD radio dispatch companion for GTA World FiveM."
         self.create_text(
             x0 + 2, 206, anchor="nw", text=sub_txt,
             fill="#04070d", font=("Segoe UI", 12), tags="overlay",
@@ -705,10 +883,10 @@ class WallpaperHeroBanner(tk.Canvas):
         elif self._status_running:
             dot, lbl, bg_c = "#10b981", "RELAY ACTIVE  •  LISTENING", "#0b2921"
         else:
-            dot, lbl, bg_c = "#38bdf8", "STANDBY  •  CLICK TO START RELAY", "#0d1b33"
+            dot, lbl, bg_c = accent_c, "STANDBY  •  CLICK TO START RELAY", cta_bg
         py0, py1 = 248, 284
         px1 = x0 + 266
-        self.create_rectangle(x0, py0, px1, py1, fill=bg_c, outline="#24406b", width=1, tags=("overlay", "cta"))
+        self.create_rectangle(x0, py0, px1, py1, fill=bg_c, outline=cta_border, width=1, tags=("overlay", "cta"))
         self.create_oval(x0 + 12, py0 + 13, x0 + 22, py0 + 23, fill=dot, outline="", tags=("overlay", "cta"))
         self.create_text(
             x0 + 31, (py0 + py1) // 2, anchor="w", text=lbl,
@@ -720,6 +898,8 @@ class WallpaperHeroBanner(tk.Canvas):
         n = len(self._raw_images)
         if n <= 1:
             return
+        ag = agency.active_agency() if agency is not None else {"banner_accent": "#38bdf8"}
+        accent_c = ag.get("banner_accent", "#38bdf8")
         r = 4
         gap = 14
         total = n * gap
@@ -728,7 +908,7 @@ class WallpaperHeroBanner(tk.Canvas):
         for i in range(n):
             cx = start_x + i * gap
             active = i == self._idx
-            col = "#38bdf8" if active else "#475569"
+            col = accent_c if active else "#475569"
             rx = r + 3 if active else r
             self.create_oval(
                 cx - rx, y - r, cx + rx, y + r,
@@ -760,7 +940,11 @@ class DispatchApp(ctk.CTk):
         self.relay = relay
         self.save_config = save_config
 
+        aid = str(_get(relay.cfg, ["agency", "active"], "lspd")).lower()
+        apply_agency_palette(aid)
+
         self._closing = False
+        self._ui_gen = 0
         self._log_lines: deque = deque(maxlen=400)
         self._log_rendered_count = 0
         self._log_version = 0
@@ -773,7 +957,7 @@ class DispatchApp(ctk.CTk):
         self._shown_page_key = None
         self._shown_settings_frame = None
         self._active_drawer_tab = "log"
-        self._active_settings_cat = "input"
+        self._active_settings_cat = "agency"
         self._active_tutorial_tab = "quickstart"
         self._upd_found = None
         self._upd_busy = False
@@ -794,6 +978,10 @@ class DispatchApp(ctk.CTk):
         self._el_fetch_lbl = None
         self._nav_icons = {}
         self._cat_btns = {}
+        self._div_label_to_key = {}
+        self._div_key_to_label = {}
+        self._sidebar = None
+        self._right_panel = None
 
         theme = str(_get(relay.cfg, ["ui", "theme"], "dark")).lower()
         if theme not in ("light", "dark"):
@@ -801,7 +989,8 @@ class DispatchApp(ctk.CTk):
         self._theme_mode = theme
         ctk.set_appearance_mode(theme)
 
-        self.title(f"911 Dispatch Relay v{APP_VERSION}")
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD"}
+        self.title(f"{ag.get('short', 'LSPD')} Dispatch Relay v{APP_VERSION}")
         self.geometry("1200x800")
         self.minsize(1020, 680)
         self.configure(fg_color=PALETTE["page"])
@@ -820,12 +1009,24 @@ class DispatchApp(ctk.CTk):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
+        self._build_ui_shell(initial_page="home")
+
+        self.relay.set_log_callback(self._on_relay_log)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Unmap>", self._on_unmap)
+        g0 = self._ui_gen
+        self.after(220, lambda: self._prewarm_settings(0, g0))
+        self.after(350, self._tick)
+        self.after(180, lambda: self._apply_open_monitor(force=True))
+
+    def _build_ui_shell(self, initial_page: str = "home"):
         self._build_sidebar()
 
         right = ctk.CTkFrame(self, fg_color=PALETTE["page"])
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_rowconfigure(0, weight=1)
         right.grid_columnconfigure(0, weight=1)
+        self._right_panel = right
 
         self._container = ctk.CTkFrame(right, fg_color=PALETTE["page"])
         self._container.grid(row=0, column=0, sticky="nsew")
@@ -843,24 +1044,94 @@ class DispatchApp(ctk.CTk):
         for p in self._pages.values():
             p.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
 
-        self.relay.set_log_callback(self._on_relay_log)
-        self._show("home")
+        self._show(initial_page)
         self._refresh_target()
         self._refresh_readiness_checklist()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.bind("<Unmap>", self._on_unmap)
-        self.after(220, self._prewarm_settings)
-        self.after(350, self._tick)
-        self.after(180, lambda: self._apply_open_monitor(force=True))
 
+    def _switch_agency_live(self, new_agency_id: str):
+        aid = str(new_agency_id or "lspd").lower().strip()
+        if aid not in ("lspd", "lssd"):
+            aid = "lspd"
+        if agency is not None and aid == agency.active_agency_id():
+            return
+
+        if hasattr(self.relay, "switch_agency"):
+            self.relay.switch_agency(aid)
+        else:
+            _set(self.relay.cfg, ["agency", "active"], aid)
+            apply_agency_palette(aid)
+
+        try:
+            self.save_config(self.relay.cfg, self.relay.config_path)
+        except Exception:
+            pass
+
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._settings_dirty = False
+        apply_agency_palette(aid)
+        if icons is not None and hasattr(icons, "clear_cache"):
+            icons.clear_cache()
+
+        try:
+            if hasattr(self, "_hero_banner") and self._hero_banner is not None:
+                self._hero_banner.shutdown()
+        except Exception:
+            pass
+
+        prev_page = self._current_page if self._current_page in ("home", "command", "tutorial", "settings", "bugs", "about") else "settings"
+        self._ui_gen += 1
+        self._cat_frames = {}
+        self._cat_getters = {}
+        self._cat_btns = {}
+        self._nav_icons = {}
+        self._tut_tab_frames = {}
+        self._search_frame = None
+        self._search_getters = []
+        self._shown_page_key = None
+        self._shown_settings_frame = None
+        self._recent_sig = None
+        self._preview_sig = None
+        self._last_debug_sig = None
+        self._log_rendered_count = 0
+        self._radio_vars = {}
+        self._radio_sliders = {}
+        self._radio_desc_lbl = None
+        self._radio_include_alert = None
+        self._el_api_entry = None
+        self._el_model_menu = None
+        self._el_model_var = None
+        self._el_fetch_lbl = None
+        self._input_status_lbl = None
+        self._mdc_status_lbl = None
+
+        for w in (self._sidebar, self._right_panel):
+            if w is not None:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        self._sidebar = None
+        self._right_panel = None
+
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD"}
+        self.configure(fg_color=PALETTE["page"])
+        self.title(f"{ag.get('short', 'LSPD')} Dispatch Relay v{APP_VERSION}")
+        self._apply_window_icon()
+        self._build_ui_shell(initial_page=prev_page)
+        self._flash_hint(f"Switched active agency to {ag.get('short', aid.upper())} \u2713", ok=True)
+        g_now = self._ui_gen
+        self.after(220, lambda: self._prewarm_settings(0, g_now))
 
     def _apply_window_icon(self):
         try:
-            ico = (
-                app_paths.resource_path("assets", "app.ico")
-                if app_paths is not None
-                else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app.ico")
-            )
+            if agency is not None:
+                ico = agency.agency_ico_path()
+            else:
+                ico = (
+                    app_paths.resource_path("assets", "app.ico")
+                    if app_paths is not None
+                    else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app.ico")
+                )
             if os.path.exists(ico):
                 self.iconbitmap(ico)
         except Exception:
@@ -878,9 +1149,11 @@ class DispatchApp(ctk.CTk):
         self._log_lines.append(line)
         self._log_version += 1
 
-    def _icon(self, name, size=17, color=IC_MUTED):
+    def _icon(self, name, size=17, color=None):
         if icons is None:
             return None
+        if color is None:
+            color = IC_MUTED
         dark = {IC_MUTED: IC_MUTED_ON, IC_CYAN: IC_CYAN_ON, IC_WHITE: IC_WHITE}.get(color, color)
         try:
             return icons.get_ctk_image(name, size, color, dark)
@@ -896,6 +1169,19 @@ class DispatchApp(ctk.CTk):
             border_color=PALETTE["border"],
         )
 
+    def _make_beta_badge(self, parent, badge_text: str = "BETA"):
+        st = getattr(agency, "BETA_BADGE_STYLE", None) if agency is not None else None
+        st = st or {"bg": "#3A301A", "fg": "#D4AF5A", "border": "#6F5A2B"}
+        return ctk.CTkLabel(
+            parent,
+            text=f" {badge_text} ",
+            font=self.f_s,
+            fg_color=st.get("bg", "#3A301A"),
+            text_color=st.get("fg", "#D4AF5A"),
+            corner_radius=5,
+            height=18,
+        )
+
 
     def _build_sidebar(self):
         bar = ctk.CTkFrame(self, width=228, corner_radius=0, fg_color=PALETTE["sidebar"])
@@ -909,18 +1195,24 @@ class DispatchApp(ctk.CTk):
         brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(20, 18))
         brand.grid_columnconfigure(1, weight=1)
 
-        logo = icons.get_app_logo(44, mono=True) if icons is not None else None
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD"}
+        logo = icons.get_app_logo(44) if icons is not None else None
         ctk.CTkLabel(
-            brand, text="" if logo else "911", image=logo, font=self.f_h, text_color=PALETTE["text"]
+            brand, text="" if logo else ag.get("short", "911"), image=logo, font=self.f_h, text_color=PALETTE["text"]
         ).grid(row=0, column=0, rowspan=2, padx=(0, 12), sticky="w")
         ctk.CTkLabel(
             brand, text="Dispatch Relay", font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
             text_color=PALETTE["text"], anchor="w",
         ).grid(row=0, column=1, sticky="sw")
+        sub_row = ctk.CTkFrame(brand, fg_color="transparent")
+        sub_row.grid(row=1, column=1, sticky="nw")
         ctk.CTkLabel(
-            brand, text=f"v{APP_VERSION}", font=self.f_s,
+            sub_row, text=f"{ag.get('short', 'LSPD')}  •  v{APP_VERSION}", font=self.f_s,
             text_color=PALETTE["muted"], anchor="w",
-        ).grid(row=1, column=1, sticky="nw")
+        ).pack(side="left")
+        badge_txt = agency.agency_badge() if agency is not None else None
+        if badge_txt:
+            self._make_beta_badge(sub_row, badge_txt).pack(side="left", padx=(6, 0))
 
         self._nav_btns = {}
         nav_items = [
@@ -964,8 +1256,10 @@ class DispatchApp(ctk.CTk):
             foot, text="\u25cf  Idle", font=self.f_bb, text_color=PALETTE["idle"], anchor="w"
         )
         self._side_status.grid(row=0, column=0, padx=12, pady=(10, 2), sticky="w")
+        init_cs = _get(self.relay.cfg, ["location", "callsigns"], []) or []
+        init_cs_lbl = ", ".join(init_cs[:2]) if init_cs else "All units"
         self._side_unit = ctk.CTkLabel(
-            foot, text="Unit: All units", font=self.f_s, text_color=PALETTE["muted"], anchor="w"
+            foot, text=f"Callsign: {init_cs_lbl}", font=self.f_s, text_color=PALETTE["muted"], anchor="w"
         )
         self._side_unit.grid(row=1, column=0, padx=12, pady=0, sticky="w")
         self._side_queue = ctk.CTkLabel(
@@ -1045,8 +1339,11 @@ class DispatchApp(ctk.CTk):
         page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
         page.grid_columnconfigure(0, weight=1)
 
+        cur_aid = agency.active_agency_id() if agency is not None else "lspd"
+        cur_wp = str(_get(self.relay.cfg, ["ui", "wallpaper"], "auto") or "auto")
         self._hero_banner = WallpaperHeroBanner(
-            page, height=440, on_quick_start=self._toggle_relay_quick
+            page, height=440, on_quick_start=self._toggle_relay_quick,
+            agency_id=cur_aid, selected_wallpaper=cur_wp,
         )
         self._hero_banner.grid(row=0, column=0, sticky="ew")
 
@@ -1082,18 +1379,21 @@ class DispatchApp(ctk.CTk):
             image=self._icon("info", 18, IC_CYAN), compound="left",
         ).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 8))
 
+        ag = agency.active_agency() if agency is not None else {
+            "subtitle": "Local LSPD radio dispatch companion for GTA World FiveM.",
+        }
+        div_lbl = divisions.manager().active_label() if divisions is not None else "All Patrol Areas"
         ctk.CTkLabel(
             about_card,
-            text="Local LSPD radio dispatch companion for GTA World FiveM.\n"
-                 "Reads chat read-only, filters with the offline Brain, maps San Andreas\n"
-                 "streets, divisions, stations & vehicles, and plays authentic local DSP\n"
-                 "radio call-outs strictly to your own speakers.",
+            text=f"{ag.get('subtitle', 'Local radio dispatch companion for GTA World FiveM.')}\n"
+                 "Reads chat read-only, filters with the Brain, tracks unit statuses and\n"
+                 "station patrol areas, and plays realistic local DSP radio call-outs.",
             font=self.f_b, text_color=PALETTE["text_soft"], anchor="w", justify="left", wraplength=480,
         ).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
 
         self._home_patrol_pill = ctk.CTkLabel(
             about_card,
-            text="  Patrol Area: All Divisions  •  Voice: Edge Neural  ",
+            text=f"  Patrol: {div_lbl}  •  Voice: Edge Neural  ",
             font=self.f_sb,
             fg_color=PALETTE["card_alt"],
             text_color=PALETTE["cyan"],
@@ -1227,12 +1527,14 @@ class DispatchApp(ctk.CTk):
         div_ctl = ctk.CTkFrame(head, fg_color="transparent")
         div_ctl.grid(row=0, column=1, sticky="e")
         ctk.CTkLabel(div_ctl, text="Patrol:", font=self.f_sb, text_color=PALETTE["muted"]).pack(side="left", padx=(0, 6))
+        self._rebuild_division_map()
+        div_values = list(self._div_label_to_key.keys())
         self._quick_div_var = tk.StringVar(value=self._quick_div_label())
         self._quick_div_menu = ctk.CTkOptionMenu(
             div_ctl,
-            values=["Auto (Callsign)", "All Divisions", "West Valley", "South Central", "Vinewood"],
+            values=div_values,
             variable=self._quick_div_var,
-            width=150,
+            width=168,
             height=30,
             font=self.f_s,
             fg_color=PALETTE["card"],
@@ -1426,15 +1728,24 @@ class DispatchApp(ctk.CTk):
         self._select_drawer_tab("log")
         return page
 
+    def _rebuild_division_map(self):
+        ag = agency.active_agency() if agency is not None else {"area_plural": "Divisions"}
+        all_lbl = f"All {ag.get('area_plural', 'Divisions')}"
+        k2l = {"auto": "Auto (Callsign)", "all": all_lbl}
+        if divisions is not None:
+            for item in divisions.list_divisions():
+                key = str(item.get("key") or "").strip().lower()
+                name = str(item.get("name") or key).strip()
+                if key:
+                    k2l[key] = name
+        self._div_key_to_label = k2l
+        self._div_label_to_key = {v: k for k, v in k2l.items()}
+
     def _quick_div_label(self) -> str:
+        if not self._div_key_to_label:
+            self._rebuild_division_map()
         cur = str(_get(self.relay.cfg, ["divisions", "active_division"], "auto")).lower()
-        return {
-            "auto": "Auto (Callsign)",
-            "all": "All Divisions",
-            "west_valley": "West Valley",
-            "south_central": "South Central",
-            "vinewood": "Vinewood",
-        }.get(cur, "Auto (Callsign)")
+        return self._div_key_to_label.get(cur, "Auto (Callsign)")
 
     def _quick_filter_label(self) -> str:
         cur = str(_get(self.relay.cfg, ["divisions", "patrol_filter"], "all")).lower()
@@ -1445,13 +1756,7 @@ class DispatchApp(ctk.CTk):
         }.get(cur, "Hear All")
 
     def _on_quick_division_change(self, label: str):
-        val = {
-            "Auto (Callsign)": "auto",
-            "All Divisions": "all",
-            "West Valley": "west_valley",
-            "South Central": "south_central",
-            "Vinewood": "vinewood",
-        }.get(label, "auto")
+        val = self._div_label_to_key.get(label, "auto")
         _set(self.relay.cfg, ["divisions", "active_division"], val)
         _set(self._staged_cfg, ["divisions", "active_division"], val)
         self._apply_live_division_change()
@@ -1492,11 +1797,14 @@ class DispatchApp(ctk.CTk):
         page = ctk.CTkScrollableFrame(self._container, fg_color=PALETTE["page"])
         page.grid_columnconfigure(0, weight=1)
 
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD"}
+        short = ag.get("short", "LSPD")
         ctk.CTkLabel(page, text="Tutorial & Operator Guide", font=self.f_hero, text_color=PALETTE["text"]).grid(
             row=0, column=0, sticky="w", padx=24, pady=(18, 2)
         )
         ctk.CTkLabel(
-            page, text="Live setup readiness, LSPD Station 2 patrol guide, and interactive radio command examples.",
+            page,
+            text=f"Live setup readiness, {short} station patrol guide, and interactive radio command examples.",
             font=self.f_b, text_color=PALETTE["muted"],
         ).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 10))
 
@@ -1637,42 +1945,88 @@ class DispatchApp(ctk.CTk):
         ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 14))
 
     def _render_tut_quickstart(self, parent):
+        aid = agency.active_agency_id() if agency is not None else "lspd"
+        if aid == "lssd":
+            unit_title = "2. Set Your LSSD Unit Identifier & Patrol Station"
+            unit_desc = (
+                "Enter your unit identifiers (e.g. 113A, 117K1, 282T1, 285, 289F1, 110S, 110D) in Settings > Unit Traffic & Call Signs. "
+                "Sheriff channels (111, 113, 117, 282, 283, 285, 289) automatically map your patrol area and RD."
+            )
+        else:
+            unit_title = "2. Set Your LSPD Call Sign & Patrol Division"
+            unit_desc = (
+                "Enter your unit call signs (e.g. 2L41, 2A31, 2SL42, 2Q21) in Settings > Unit Traffic & Call Signs. "
+                "Station 2 beat series automatically map your patrol division (South Central, West Valley, or Vinewood)."
+            )
         items = [
             ("radio", "1. Direct FiveM Live Capture (No Extra Tools Required)",
              "Start FiveM and press Start Relay on the Dashboard or Command Center. The app attaches read-only "
              "to FiveM's local debug endpoint (127.0.0.1:13172) and reads GTA World chat automatically. "
              "If you also run the GTAW Chat Log Assistant, press Detect to read its file instead.",
              "Input Settings", lambda: self._jump_to_settings("input")),
-            ("shield", "2. Set Your LSPD Call Sign & Patrol Division",
-             "Enter your unit call signs (e.g. 2L41, 2A31, 2SL42, 2Q21) in Settings > Unit Traffic & Call Signs. "
-             "Station 2 beat series automatically map your patrol division (South Central, West Valley, or Vinewood).",
+            ("shield", unit_title, unit_desc,
              "Set Call Signs", lambda: self._jump_to_settings("units")),
-            ("mic", "3. Pick Your Voice Engine & Radio Audio",
-             "Choose your TTS engine in Settings > Voice & TTS (Edge is free; ElevenLabs defaults to eleven_v4), "
-             "then tune filter strength, compression, and PTT clicks in Settings > Radio Audio.",
-             "Radio Audio", lambda: self._jump_to_settings("radio_audio")),
+            ("mic", "3. Pick Your Agency Template, Voice & Radio Audio",
+             "Switch LSPD or LSSD anytime in Settings > Agency & Dispatch AI, pick Edge or ElevenLabs in Voice & TTS, "
+             "and tune filter strength, compression, and PTT clicks in Settings > Radio Audio.",
+             "Agency Settings", lambda: self._jump_to_settings("agency")),
         ]
         for idx, args in enumerate(items):
             self._add_tut_card(parent, idx, *args)
 
     def _render_tut_commands(self, parent):
-        examples = [
-            ("Security Firm Vehicle Alarm",
-             "Maps GTA V spawn codes (sentinel5 -> Sentinel GTS) and reads Closest Street cleanly with West Valley RD 24xx.",
-             "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. Model: sentinel5 Closest Street: Del Perro Freeway"),
-            ("Code 6 + Backup Request — Vinewood (Code 3)",
-             "Marks 2A51 Code 6 and escalates immediately to an all-units Code 3 backup broadcast.",
-             "** [S: 1 | CH: BASE] Connor Myer says: 2A51, show me code six on Hawick Avenue, active fight in progress, roll backup!"),
-            ("Code 6 Traffic Stop — West Valley (Detailed)",
-             "Reads back vehicle model and phonetic license plate on traffic stops.",
-             "** [S: 1 | CH: BASE] M. Parker says: 2L41, code six on Boulevard Del Perro with a black Sultan, index GJS 895."),
-            ("OPG Tow / Flatbed Request — South Central",
-             "Dispatches Official Police Garage equipment to your location.",
-             "** [S: 1 | CH: BASE] Connor Myer says: 2SL31, roll me an OPG flatbed to Carson Avenue."),
-            ("Start of Watch / Clear",
-             "'Clear from MRS' gets a start-of-watch reply; 'show me clear' marks you available.",
-             "** [S: 1 | CH: BASE] M. Costa says: 2L45, show me clear from MRS."),
-        ]
+        aid = agency.active_agency_id() if agency is not None else "lspd"
+        if aid == "lssd":
+            examples = [
+                ("Security Firm Vehicle Alarm — West County (113)",
+                 "Maps GTA V spawn codes (sentinel5 -> Sentinel GTS) and reads Closest Street with Senora RD 13xx.",
+                 "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. Model: sentinel5 Closest Street: Paleto Boulevard"),
+                ("10-97 + Emergency Backup — East Davis (Code 3)",
+                 "Marks 283B on scene and escalates immediately to an emergency sheriff backup broadcast (LASD 10-33/998 style).",
+                 "** [S: 1 | CH: BASE] R. Collins says: 113A, show me 10-97 on Carson Avenue, active fight in progress, roll 998 backup!"),
+                ("10-97 Traffic Stop — North Los Santos (117)",
+                 "Reads back vehicle model and phonetic license plate on deputy traffic stops without LSPD Code 6 leakage.",
+                 "** [S: 1 | CH: BASE] M. Turner says: 282T1, 10-97 on Boulevard Del Perro with a black Sultan, index GJS 895."),
+                ("10-22 / Unit 10-8 Clear — East Los Santos (285)",
+                 "Marks the deputy clear and available on Davis / Senora patrol tracking.",
+                 "** [S: 1 | CH: BASE] R. Coblentz says: 285, show me 10-8 clear."),
+                ("Station Departure 10-8 — Senora Station (113A)",
+                 "10-8 from Senora/Davis Station opens a sheriff's station start-of-watch broadcast.",
+                 "** [S: 1 | CH: BASE] R. Collins says: 113A, 10-8 from Senora Station."),
+                ("Responding Routine — Last Call for Service (111D / SCC)",
+                 "SCC tracks the active incident and logs you en route routine without ever using Code 2.",
+                 "** [S: 1 | CH: BASE] Dep. Miller says: 111D, SCC, show me routine to last Call for service."),
+                ("Arrived '97 — Abbreviated Ten-Code (111D)",
+                 "Expands '97 cleanly to 10-97 on scene across Davis and Senora.",
+                 "** [S: 1 | CH: BASE] Dep. Miller says: 111D, '97."),
+                ("Tactical Channel Request 10-31 — Senora (117A -> 113A)",
+                 "Audibly alerts the requested deputy when their callsign matches your active unit.",
+                 "** [S: 1 | CH: BASE] J. Hayes says: 117A requesting 113A to L-TAC 1."),
+                ("999 Deputy Distress / Panic",
+                 "Triggers immediate high-urgency sheriff distress broadcast with priority queue preemption.",
+                 "[18:19:02] Deputy R. Coblentz (117A) has activated their panic button at West Vinewood, Eclipse Boulevard."),
+            ]
+        else:
+            examples = [
+                ("Security Firm Vehicle Alarm",
+                 "Maps GTA V spawn codes (sentinel5 -> Sentinel GTS) and reads Closest Street cleanly with West Valley RD 24xx.",
+                 "[15:14:39] 911 | Security Firm | A customer's vehicle alarm was set off. Model: sentinel5 Closest Street: Del Perro Freeway"),
+                ("Code 6 + Backup Request — Vinewood (Code 3)",
+                 "Marks 2A51 Code 6 and escalates immediately to an all-units Code 3 backup broadcast.",
+                 "** [S: 1 | CH: BASE] Connor Myer says: 2A51, show me code six on Hawick Avenue, active fight in progress, roll backup!"),
+                ("Code 6 Traffic Stop — West Valley (Detailed)",
+                 "Reads back vehicle model and phonetic license plate on traffic stops.",
+                 "** [S: 1 | CH: BASE] M. Parker says: 2L41, code six on Boulevard Del Perro with a black Sultan, index GJS 895."),
+                ("OPG Tow / Flatbed Request — South Central",
+                 "Dispatches Official Police Garage equipment to your location.",
+                 "** [S: 1 | CH: BASE] Connor Myer says: 2SL31, roll me an OPG flatbed to Carson Avenue."),
+                ("Start of Watch / Clear",
+                 "'Clear from MRS' gets a start-of-watch reply; 'show me clear' marks you available.",
+                 "** [S: 1 | CH: BASE] M. Costa says: 2L45, show me clear from MRS."),
+                ("Simplex Channel Request (2A44 -> 25T15)",
+                 "Audibly alerts the requested unit when their callsign matches your active unit.",
+                 "** [S: 1 | CH: BASE] J. Miller says: 2A44 requesting 25T15 to SIMPLEX-1."),
+            ]
         for idx, (title, desc, sample) in enumerate(examples):
             card = self._card(parent)
             card.grid(row=idx, column=0, sticky="ew", pady=5)
@@ -1694,20 +2048,39 @@ class DispatchApp(ctk.CTk):
             ).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 12))
 
     def _render_tut_divisions(self, parent):
+        aid = agency.active_agency_id() if agency is not None else "lspd"
+        if aid == "lssd":
+            title = "Configurable LSSD Senora, Davis, Traffic & SPT Station Routing"
+            body = (
+                "All TeamSpeak channel identifiers, RD prefixes, explicit units, and districts load from config.yaml "
+                "(Settings > Stations & Divisions) and are never hardcoded:\n\n"
+                "  • Command / Watch Supervisors — 110L, 119L, 110S, 111S–117S, 281S–283S, 289S\n"
+                "  • 111 East County (Senora) — Sandy Shores, Grapeseed, Grand Senora Desert, Harmony — RD 11xx\n"
+                "  • 113 West County (Senora) — Paleto Bay, Chiliad, Zancudo, Banham Canyon, Chumash — RD 13xx\n"
+                "  • 117 North Los Santos — West of LS River canal, north of Adam's Apple Blvd — RD 17xx\n"
+                "  • Traffic & Detectives — 110TL, 110TS, 110T1, 110T2, 110D, D4/D5/D7, OSS, MCB\n"
+                "  • 282 West Davis / 283 East Davis / 285 East Los Santos / 289 SPT — Davis Bureau — RD 28xx\n\n"
+                "LSSD dispatches use authentic LASD ten-codes (10-4, 10-8, 10-23, 10-97, 10-98, 999) strictly isolated from LSPD."
+            )
+        else:
+            title = "Configurable LSPD Station 2, Division & RD Routing"
+            body = (
+                "Every station ID, beat range, explicit callsign, RD prefix, and patrol district list is loaded from config.yaml "
+                "under divisions (Settings > Stations & Divisions). Nothing is hardcoded:\n\n"
+                "  • Division Supervisors — Station 2 Beats 60, 70, 80 (2A/L60, 2A/L70, 2A/L80) — Oversee All Areas\n"
+                "  • South Central — Station 2 Beats 30-39 (2A/L30-37, 2S/SL31-32) — RD 23xx\n"
+                "  • West Valley   — Station 2 Beats 40-49 + 2Q21, 2Q23 (2A/L40-47, 2S/SL41-42) — RD 24xx\n"
+                "  • Vinewood      — Station 2 Beats 50-59 (2A/L50-57, 2S/SL51-52) — RD 25xx\n\n"
+                "LSPD uses authentic LAPD-style Codes (Code 2/3/4/6/6A/6C/6G/6M/7/30) and never mixes ten-codes."
+            )
         self._add_tut_card(
-            parent, 0, "pin", "Configurable LSPD Station 2, Division & RD Routing",
-            "Every station ID, beat range, explicit callsign, RD prefix, and patrol district list is loaded from config.yaml "
-            "under `divisions:` (and editable in Settings > Stations & Divisions). Nothing is hardcoded.\n\n"
-            "  • Division Supervisors — Station 2 Beats 60, 70, 80 (2A/L60, 2A/L70, 2A/L80) — Oversee All Areas\n"
-            "  • South Central — Station 2 Beats 30-39 (2A/L30-37, 2S/SL31-32) — RD 23xx\n"
-            "  • West Valley   — Station 2 Beats 40-49 + 2Q21, 2Q23 (2A/L40-47, 2S/SL41-42) — RD 24xx\n"
-            "  • Vinewood      — Station 2 Beats 50-59 (2A/L50-57, 2S/SL51-52) — RD 25xx\n\n"
-            "Use the Patrol selector on the Command Center to switch between 'Hear All', 'Div + Code 3' "
-            "(routine calls in your division + Code 3 emergencies citywide), or 'Div Only'.",
+            parent, 0, "pin", title, body,
             "Edit Divisions", lambda: self._jump_to_settings("divisions"),
         )
 
     def _render_tut_voice_ai(self, parent):
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD"}
+        short = ag.get("short", "LSPD")
         self._add_tut_card(
             parent, 0, "terminal", "VS Code Terminal Commands",
             "Open this folder in VS Code and press Ctrl+`:\n"
@@ -1716,11 +2089,12 @@ class DispatchApp(ctk.CTk):
             "  • Build Windows EXE:   .\\build.bat",
         )
         self._add_tut_card(
-            parent, 1, "chip", "Voice, Radio DSP & AI Providers",
-            "• Edge TTS (Default): Free neural voices, zero API key.\n"
-            "• ElevenLabs: Defaults to eleven_v4 with live Fetch Models support; keep Stability at 0.85 for flat RTO tone.\n"
-            "• Dispatch AI: Leave API key blank for the free built-in LSPD generator, or connect Groq "
-            "(https://api.groq.com/openai/v1 | llama-3.3-70b-versatile) or OpenAI (gpt-4o-mini / gpt-4o).",
+            parent, 1, "chip", "Voice, Radio DSP, TTS Normalization & AI Providers",
+            "• Speech Normalization: Callsigns ('2SL42' -> 'two S L forty-two', '113A' -> 'one thirteen Adam'),\n"
+            "  Penal Codes ('PC 211' -> 'two eleven' without saying Penal Code), and RDs normalize only for speech.\n"
+            "• Delivery Profiles: Routine, Elevated, Priority, and Officer Emergency adapt pacing and emphasis.\n"
+            "• Edge TTS (Default) / Google / ElevenLabs (eleven_v4 default): Keep Stability at 0.85 for clean RTO tone.\n"
+            f"• Dispatch AI: Leave API key blank for the built-in {short} generator, or connect Groq / OpenAI.",
             "AI & Brain Settings", lambda: self._jump_to_settings("ai_brain"),
         )
 
@@ -1811,11 +2185,15 @@ class DispatchApp(ctk.CTk):
 
         self._input_status_lbl = None
         self._mdc_status_lbl = None
-        self._select_settings_category("input", commit_current=False)
+        valid_cids = {c[0] for c in SETTINGS_CATEGORIES}
+        start_cid = self._active_settings_cat if self._active_settings_cat in valid_cids else SETTINGS_CATEGORIES[0][0]
+        self._select_settings_category(start_cid, commit_current=False)
         return page
 
-    def _prewarm_settings(self, idx: int = 0):
-        if self._closing or idx >= len(SETTINGS_CATEGORIES):
+    def _prewarm_settings(self, idx: int = 0, gen: int | None = None):
+        if gen is None:
+            gen = self._ui_gen
+        if self._closing or gen != self._ui_gen or idx >= len(SETTINGS_CATEGORIES):
             return
         cid = SETTINGS_CATEGORIES[idx][0]
         if cid not in self._cat_frames:
@@ -1824,7 +2202,7 @@ class DispatchApp(ctk.CTk):
                 getattr(fr, "_parent_frame", fr).lower()
                 if self._shown_settings_frame is not None:
                     self._shown_settings_frame.lift()
-        self.after(30, lambda: self._prewarm_settings(idx + 1))
+        self.after(30, lambda: self._prewarm_settings(idx + 1, gen))
 
     def _display_settings_frame(self, frame):
         old_frame = self._shown_settings_frame
@@ -1866,7 +2244,7 @@ class DispatchApp(ctk.CTk):
                 old_search.destroy()
             except Exception:
                 pass
-        self.after(60, self._prewarm_settings)
+        self.after(60, lambda g=self._ui_gen: self._prewarm_settings(0, g))
 
     def _ensure_settings_cat_frame(self, cid: str):
         if cid in self._cat_frames:
@@ -1884,6 +2262,10 @@ class DispatchApp(ctk.CTk):
                 head_row, text=f"  {title}", font=self.f_title, text_color=PALETTE["text"],
                 image=self._icon(ic, 18, IC_CYAN), compound="left",
             ).pack(side="left")
+            if cat_id in ("agency", "divisions", "units", "ai_brain"):
+                ag_badge = agency.agency_badge() if agency is not None else None
+                if ag_badge:
+                    self._make_beta_badge(head_row, ag_badge).pack(side="left", padx=(10, 4))
             if cat_id == "mdc":
                 ctk.CTkLabel(
                     head_row, text=" BETA ", font=self.f_sb,
@@ -1961,6 +2343,9 @@ class DispatchApp(ctk.CTk):
     def _select_settings_category(self, cid: str, commit_current: bool = True):
         if commit_current:
             self._commit_visible_to_staged()
+        valid_cids = {c[0] for c in SETTINGS_CATEGORIES}
+        if cid not in valid_cids and SETTINGS_CATEGORIES:
+            cid = SETTINGS_CATEGORIES[0][0]
         self._active_settings_cat = cid
         for k, (btn, ic) in self._cat_btns.items():
             active = k == cid
@@ -2121,6 +2506,68 @@ class DispatchApp(ctk.CTk):
             ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
             return row + 1
 
+        if kind == "agency_cards":
+            cur_aid = agency.active_agency_id() if agency is not None else "lspd"
+            cards_wrap = ctk.CTkFrame(parent, fg_color="transparent")
+            cards_wrap.grid(row=row, column=0, columnspan=3, sticky="ew", padx=12, pady=(4, 12))
+            cards_wrap.grid_columnconfigure(0, weight=1, uniform="ag")
+            cards_wrap.grid_columnconfigure(1, weight=1, uniform="ag")
+            for col_i, aid_opt in enumerate(("lspd", "lssd")):
+                ag_opt = agency.get_agency(aid_opt) if agency is not None else {"short": aid_opt.upper(), "name": aid_opt.upper()}
+                is_active = aid_opt == cur_aid
+                card = ctk.CTkFrame(
+                    cards_wrap,
+                    corner_radius=12,
+                    fg_color=PALETTE["card_alt"],
+                    border_width=2 if is_active else 1,
+                    border_color=PALETTE["cyan"] if is_active else PALETTE["border"],
+                )
+                card.grid(row=0, column=col_i, sticky="nsew", padx=(0 if col_i == 0 else 6, 6 if col_i == 0 else 0))
+                card.grid_columnconfigure(1, weight=1)
+                seal = icons.get_app_logo(58, agency_id=aid_opt) if icons is not None else None
+                ctk.CTkLabel(
+                    card, text="" if seal else ag_opt.get("short", aid_opt.upper()),
+                    image=seal, font=self.f_h, text_color=PALETTE["text"],
+                ).grid(row=0, column=0, rowspan=3, padx=(14, 12), pady=14, sticky="n")
+                top_r = ctk.CTkFrame(card, fg_color="transparent")
+                top_r.grid(row=0, column=1, sticky="ew", padx=(0, 14), pady=(14, 2))
+                ctk.CTkLabel(
+                    top_r, text=ag_opt.get("short", aid_opt.upper()),
+                    font=self.f_title, text_color=PALETTE["text"],
+                ).pack(side="left")
+                opt_badge = agency.agency_badge(aid_opt) if agency is not None else None
+                if opt_badge:
+                    self._make_beta_badge(top_r, opt_badge).pack(side="left", padx=(8, 0))
+                if is_active:
+                    ctk.CTkLabel(
+                        top_r, text=" ACTIVE ", font=self.f_sb,
+                        fg_color=PALETTE["start_soft"], text_color=PALETTE["start"],
+                        corner_radius=5, height=20,
+                    ).pack(side="right")
+                ctk.CTkLabel(
+                    card, text=ag_opt.get("name", ""),
+                    font=self.f_bb, text_color=PALETTE["cyan"], anchor="w", justify="left",
+                ).grid(row=1, column=1, sticky="w", padx=(0, 14))
+                ctk.CTkLabel(
+                    card,
+                    text=ag_opt.get("code_system_summary", ""),
+                    font=self.f_s, text_color=PALETTE["muted"], anchor="w", justify="left", wraplength=260,
+                ).grid(row=2, column=1, sticky="w", padx=(0, 14), pady=(2, 10))
+                btn_txt = f"Active: {ag_opt.get('short', aid_opt.upper())}" if is_active else f"Switch to {ag_opt.get('short', aid_opt.upper())}"
+                ctk.CTkButton(
+                    card,
+                    text=btn_txt,
+                    height=32,
+                    corner_radius=8,
+                    font=self.f_bb,
+                    state="disabled" if is_active else "normal",
+                    fg_color=PALETTE["neutral"] if is_active else PALETTE["primary"],
+                    hover_color=PALETTE["primary_hover"],
+                    text_color=PALETTE["muted"] if is_active else "#ffffff",
+                    command=lambda target_aid=aid_opt: self._switch_agency_live(target_aid),
+                ).grid(row=3, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 14))
+            return row + 1
+
         if kind == "radio_preview_bar":
             card = self._card(parent, alt=True, radius=10)
             card.grid(row=row, column=0, columnspan=3, sticky="ew", padx=12, pady=(4, 10))
@@ -2156,6 +2603,24 @@ class DispatchApp(ctk.CTk):
             getters.append((path, getter))
             if path_t[0] in ("radiofx", "playback"):
                 self._radio_vars[path_t] = getter
+        elif kind == "wallpaper_choice":
+            cur_aid = agency.active_agency_id() if agency is not None else "lspd"
+            wp_files = agency.list_agency_wallpapers(cur_aid) if agency is not None else []
+            opts = [("auto", "Auto (Rotate All)")] + [(fn, fn) for fn in wp_files]
+            labels = [lbl for _, lbl in opts]
+            val_to_lbl = {k: lbl for k, lbl in opts}
+            lbl_to_val = {lbl: k for k, lbl in opts}
+            cur_raw = str(val or "auto").strip() or "auto"
+            if cur_raw not in val_to_lbl:
+                cur_raw = "auto"
+            var = tk.StringVar(value=val_to_lbl.get(cur_raw, labels[0]))
+            ctk.CTkOptionMenu(
+                parent, values=labels, variable=var, width=260, height=32, font=self.f_b,
+                fg_color=PALETTE["card_alt"], button_color=PALETTE["primary"],
+                button_hover_color=PALETTE["primary_hover"], text_color=PALETTE["text"],
+                command=lambda lbl, m=lbl_to_val: self._apply_live_wallpaper(m.get(lbl, "auto")),
+            ).grid(row=row, column=1, columnspan=2, sticky="w", padx=12, pady=6)
+            getters.append((path, lambda v=var, m=lbl_to_val: m.get(v.get(), "auto")))
         elif kind == "choice":
             choices = list(field["choices"])
             cur_s = str(val) if val is not None else choices[0]
@@ -2283,6 +2748,17 @@ class DispatchApp(ctk.CTk):
             getters.append(
                 (path, lambda e=ent: [s.strip() for s in e.get().replace("\n", ",").split(",") if s.strip()])
             )
+        elif kind == "multiline":
+            cur = str(val or "")
+            box = ctk.CTkTextbox(
+                parent, width=380, height=150, font=self.f_mono,
+                fg_color=PALETTE["card_alt"], border_width=1,
+                border_color=PALETTE["border"], text_color=PALETTE["text"], wrap="word",
+            )
+            if cur:
+                box.insert("1.0", cur)
+            box.grid(row=row, column=1, columnspan=2, sticky="ew", padx=12, pady=6)
+            getters.append((path, lambda b=box: b.get("1.0", "end").strip()))
         elif kind == "lines":
             cur = "\n".join(str(x) for x in val) if isinstance(val, list) else str(val or "")
             box = ctk.CTkTextbox(
@@ -2555,18 +3031,23 @@ class DispatchApp(ctk.CTk):
         hero = self._card(page)
         hero.grid(row=1, column=0, sticky="ew", padx=24, pady=6)
         hero.grid_columnconfigure(1, weight=1)
-        logo = icons.get_app_logo(64, mono=True) if icons is not None else None
-        ctk.CTkLabel(hero, text="" if logo else "911", image=logo, font=self.f_hero).grid(
+        ag = agency.active_agency() if agency is not None else {"short": "LSPD", "subtitle": "Local radio dispatch companion for GTA World FiveM."}
+        short = ag.get("short", "LSPD")
+        logo = icons.get_app_logo(64) if icons is not None else None
+        ctk.CTkLabel(hero, text="" if logo else short, image=logo, font=self.f_hero).grid(
             row=0, column=0, rowspan=2, padx=(20, 16), pady=18
         )
-        ctk.CTkLabel(hero, text=f"911 Dispatch Relay  v{APP_VERSION}", font=self.f_title, text_color=PALETTE["text"]).grid(
-            row=0, column=1, sticky="sw", pady=(18, 2)
-        )
+        about_head = ctk.CTkFrame(hero, fg_color="transparent")
+        about_head.grid(row=0, column=1, sticky="sw", pady=(18, 2))
+        ctk.CTkLabel(about_head, text=f"{short} Dispatch Relay  v{APP_VERSION}", font=self.f_title, text_color=PALETTE["text"]).pack(side="left")
+        about_badge = agency.agency_badge() if agency is not None else None
+        if about_badge:
+            self._make_beta_badge(about_head, about_badge).pack(side="left", padx=(8, 0))
         ctk.CTkLabel(
             hero,
-            text="Local LSPD CAD dispatch companion for GTA World FiveM.\n"
-                 "Features FiveM live capture, offline Brain filtering, configurable Station/Division/RD\n"
-                 "routing, Security Firm vehicle spawn-code mapping, and 6-profile local DSP radio simulation.",
+            text=f"{ag.get('subtitle', 'Local CAD dispatch companion for GTA World FiveM.')}\n"
+                 "Features FiveM live capture, stateful operational Dispatch AI, configurable\n"
+                 "station & RD routing, and local radio DSP processing.",
             font=self.f_b, text_color=PALETTE["text_soft"], justify="left", anchor="w",
         ).grid(row=1, column=1, sticky="nw", pady=(0, 18), padx=(0, 20))
 
@@ -2648,7 +3129,7 @@ class DispatchApp(ctk.CTk):
             )
             callsigns = _get(self.relay.cfg, ["location", "callsigns"], []) or []
             cs_label = ", ".join(callsigns[:2]) if callsigns else "All units"
-            self._side_unit.configure(text=f"Unit: {cs_label}")
+            self._side_unit.configure(text=f"Callsign: {cs_label}")
             self._side_queue.configure(text=f"Queue: {pending}  |  Local only")
         except Exception:
             pass
@@ -2676,7 +3157,7 @@ class DispatchApp(ctk.CTk):
                 self._kpi_broadcast[0].configure(text=str(st["broadcast"]))
                 self._kpi_priority[0].configure(text=str(st["priority"]))
                 self._kpi_filtered[0].configure(text=str(st["suppressed"]))
-                div_lbl = divisions.manager().active_label() if divisions is not None else "All Divisions"
+                div_lbl = divisions.manager().active_label() if divisions is not None else "All Patrol Areas"
                 short_div = "All"
                 if "South Central" in div_lbl:
                     short_div = "South C."
@@ -2684,8 +3165,10 @@ class DispatchApp(ctk.CTk):
                     short_div = "West V."
                 elif "Vinewood" in div_lbl:
                     short_div = "Vinewood"
-                elif "Supervisor" in div_lbl:
+                elif "Supervisor" in div_lbl or "Watch" in div_lbl:
                     short_div = "Supv."
+                elif div_lbl and not div_lbl.lower().startswith("all "):
+                    short_div = div_lbl.split("(")[0].strip()[:10]
                 self._kpi_units[0].configure(text=short_div)
                 units = st["units"]
                 if units:
@@ -2743,13 +3226,21 @@ class DispatchApp(ctk.CTk):
                 badge_bg, badge_fg = PALETTE["stop_soft"], PALETTE["priority"]
             elif ftype == "alarm":
                 stripe, badge_txt, badge_bg, badge_fg = PALETTE["accent"], "ALARM", PALETTE["card"], PALETTE["accent"]
+            elif ftype == "status_check":
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["warn"], "STATUS CHECK", PALETTE["card"], PALETTE["warn"]
             elif ftype in ("code6", "code7", "clear", "cad", "opg", "eow", "out_status"):
                 stripe, badge_txt, badge_bg, badge_fg = PALETTE["ok"], ftype.upper(), PALETTE["start_soft"], PALETTE["ok"]
+            elif ftype == "responding":
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["ok"], "RESPONDING", PALETTE["start_soft"], PALETTE["ok"]
+            elif ftype == "channel_request":
+                stripe, badge_txt, badge_bg, badge_fg = PALETTE["cyan"], "CHANNEL", PALETTE["primary_soft"], PALETTE["cyan"]
             elif ftype == "mdc":
                 stripe, badge_txt, badge_bg, badge_fg = PALETTE["cyan"], "MDC", PALETTE["primary_soft"], PALETTE["cyan"]
             else:
                 stripe = PALETTE["routine"]
-                badge_txt = "UPDATE • CODE 2" if is_update else "CODE 2"
+                is_sd = (agency.active_agency_id() == "lssd") if agency is not None else False
+                routine_lbl = "ROUTINE" if is_sd else "CODE 2"
+                badge_txt = f"UPDATE • {routine_lbl}" if is_update else routine_lbl
                 badge_bg, badge_fg = PALETTE["primary_soft"], PALETTE["routine"]
 
             card = self._card(self._recent_frame, alt=True, radius=9)
@@ -3023,10 +3514,15 @@ class DispatchApp(ctk.CTk):
             self._theme_mode = new_theme
             ctk.set_appearance_mode(new_theme)
         try:
+            self._rebuild_division_map()
+            if hasattr(self, "_quick_div_menu") and self._quick_div_menu is not None:
+                self._quick_div_menu.configure(values=list(self._div_label_to_key.keys()))
             self._quick_div_var.set(self._quick_div_label())
             self._quick_filter_var.set(self._quick_filter_label())
         except Exception:
             pass
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._apply_live_wallpaper(_get(self.relay.cfg, ["ui", "wallpaper"], "auto"))
         self._upd_obj = None
         self._settings_dirty = False
         self._flash_hint("Saved & applied live \u2713", ok=True)
@@ -3037,9 +3533,18 @@ class DispatchApp(ctk.CTk):
 
     def _reload_settings(self):
         self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        self._apply_live_wallpaper(_get(self.relay.cfg, ["ui", "wallpaper"], "auto"))
         self._settings_dirty = False
         self._rebuild_settings_cache()
         self._flash_hint("Reloaded saved settings", ok=True)
+
+    def _apply_live_wallpaper(self, choice: str | None):
+        try:
+            if hasattr(self, "_hero_banner") and self._hero_banner is not None:
+                self._hero_banner.set_wallpaper_selection(choice or "auto")
+        except Exception:
+            pass
 
     def _flash_hint(self, msg, ok=True):
         try:
@@ -3127,14 +3632,21 @@ class DispatchApp(ctk.CTk):
             return
         self.relay.cfg.clear()
         self.relay.cfg.update(data)
-        self._staged_cfg = copy.deepcopy(self.relay.cfg)
-        self._settings_dirty = False
+        if agency is not None:
+            agency.ensure_agency_profiles(self.relay.cfg)
         try:
             self.save_config(self.relay.cfg, self.relay.config_path)
             self.relay.apply_config()
         except Exception:
             pass
-        self._rebuild_settings_cache()
+        self._staged_cfg = copy.deepcopy(self.relay.cfg)
+        preset_aid = str(_get(self.relay.cfg, ["agency", "active"], "lspd")).lower().strip()
+        if agency is not None and preset_aid in ("lspd", "lssd") and preset_aid != agency.active_agency_id():
+            self._switch_agency_live(preset_aid)
+        else:
+            self._apply_live_wallpaper(_get(self.relay.cfg, ["ui", "wallpaper"], "auto"))
+            self._settings_dirty = False
+            self._rebuild_settings_cache()
         self._flash_hint(f"Preset '{name}' loaded")
 
     def _delete_preset(self):
@@ -3638,11 +4150,14 @@ class DispatchApp(ctk.CTk):
             from PIL import Image as _PILImage
         except Exception:
             return
-        p = (
-            app_paths.resource_path("assets", "app_logo_mono.png")
-            if app_paths is not None
-            else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app_logo_mono.png")
-        )
+        if agency is not None:
+            p = agency.agency_logo_path()
+        else:
+            p = (
+                app_paths.resource_path("assets", "app_logo_mono.png")
+                if app_paths is not None
+                else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "app_logo_mono.png")
+            )
         img = _PILImage.open(p) if os.path.exists(p) else _PILImage.new("RGB", (64, 64), (10, 16, 29))
         menu = pystray.Menu(
             pystray.MenuItem("Show 911 Dispatch Relay", self._tray_show, default=True),

@@ -6,7 +6,7 @@ import sys
 
 APP_NAME = "911 Dispatch Relay"
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 
 def is_frozen() -> bool:

@@ -118,12 +118,15 @@ class MDCManager:
 
     def _speak_standby(self, callsign) -> None:
         cs = ""
+        is_lssd = False
         try:
-            from modules import llm as _llm
+            from modules import agency as _ag, llm as _llm
+            is_lssd = _ag.active_agency_id() == "lssd"
             cs = _llm._phon_cs(callsign) if callsign else ""
         except Exception:
             cs = str(callsign or "")
-        phrase = f"Copy {cs}, standby." if cs else "Copy, standby."
+        ack = "10-4" if is_lssd else "Copy"
+        phrase = f"{ack} {cs}, standby." if cs else f"{ack}, standby."
         summary = f"[MDC standby] {callsign or 'unit'}"
         try:
             self._speak(phrase, summary)

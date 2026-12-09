@@ -45,12 +45,29 @@ except Exception:
             return raw
 
 try:
+    from modules import agency as _agency
+    from modules import radio_events as _rev
+except Exception:
+    try:
+        from . import agency as _agency
+        from . import radio_events as _rev
+    except Exception:
+        _agency = None
+        _rev = None
+
+try:
     from modules import divisions as _divisions
 except Exception:
     try:
         from . import divisions as _divisions
     except Exception:
         _divisions = None
+
+
+def _active_agency_id() -> str:
+    if _agency is not None:
+        return _agency.active_agency_id()
+    return "lspd"
 
 
 def _division_opening(location: str | None, division: str | None = None, is_update: bool = False) -> str:
@@ -75,7 +92,11 @@ def set_repeat_location(enabled: bool) -> None:
 
 
 def _repeat_for_air(loc: str) -> str:
-    return f"{loc}, {loc}" if _REPEAT_LOCATION else loc
+    if not _REPEAT_LOCATION or not loc:
+        return loc
+    if "," in loc:
+        return loc
+    return f"{loc}, {loc}"
 
 _INCIDENTS: list[tuple[str, str]] = [
     (r"capital murder", "a 201 capital murder"),
@@ -88,6 +109,7 @@ _INCIDENTS: list[tuple[str, str]] = [
     (r"\brobbery\b|\brobbed\b|robbing|mugg", "a 215 robbery"),
     (r"carjack", "a 216 armed robbery, vehicle taken"),
     (r"human trafficking|traffick", "a 211 human trafficking"),
+    (r"\b706b\b|barricad", "a 706B barricaded armed subject"),
     (r"kidnap|abduct|hostage", "a 210 kidnapping"),
     (r"assault with a deadly weapon|\badw\b|stab|slash", "a 207 assault with a deadly weapon"),
     (r"aggravated battery", "a 209 aggravated battery"),
@@ -272,8 +294,9 @@ _CODE3_TOKEN_RE = re.compile(r"\bcode\s*(?:3|three)\b", re.I)
 _CODE2_TOKEN_RE = re.compile(r"\bcode\s*(?:2|two)\b", re.I)
 _OVERRIDE_PRIORITY_RE = re.compile(
     r"\bshots?\s+fired\b|\bofficer\s+(?:down|needs?\s+help)\b|"
-    r"\bin\s+distress\b|\bpanic\s+(?:button|alarm)\b|\b998\b|\b999\b|"
-    r"\bhelp\s+call\b|\bcode\s*(?:6|six)\s*charles\b",
+    r"\bdeputy\s+(?:down|needs?\s+help|requires)\b|\bin\s+distress\b|"
+    r"\bpanic\s+(?:button|alarm)\b|\b997\b|\b998\b|\b999\b|\b10[- ]?33\b|"
+    r"\b706b\b|\b923\b|\bcode\s*77\b|\bhelp\s+call\b|\bcode\s*(?:6|six)\s*charles\b",
     re.I,
 )
 
@@ -362,7 +385,9 @@ _NO_INJURY = re.compile(
 )
 
 
-def _decide_code(text: str, incident_phrase: str | None) -> str:
+def _decide_code(text: str, incident_phrase: str | None, agency_id: str | None = None) -> str:
+    aid = _agency.normalize_agency_id(agency_id) if (agency_id is not None and _agency is not None) else _active_agency_id()
+    routine_lbl = "routine" if aid == "lssd" else "Code 2"
     hay = f"{text or ''} {incident_phrase or ''}".lower()
     injured = bool(_MEDICAL_TERMS.search(hay)) and not _NO_INJURY.search(hay)
     life_threat = bool(_CODE3_TERMS.search(hay))
@@ -377,14 +402,14 @@ def _decide_code(text: str, incident_phrase: str | None) -> str:
     if life_threat and not cold:
         return "Code 3"
     if life_threat and cold:
-        return "Code 2"
+        return routine_lbl
     if property_only and active:
         return "Code 3"
     if property_only:
-        return "Code 2"
+        return routine_lbl
     if active:
         return "Code 3"
-    return "Code 2"
+    return routine_lbl
 
 
 _JUNK_LOCATION = re.compile(
@@ -580,11 +605,13 @@ def build_callout(
     is_update: bool = False,
     nearby_units: list[str] | None = None,
     division: str | None = None,
+    assignment: dict | None = None,
 ) -> str:
     t = _strip_phone(_clean_ocr(situation_text))
     if not t:
         return situation_text
     low = t.lower()
+    aid = _active_agency_id()
 
     incident_phrase = match_incident(low)
     loc = _usable_location(location) if location else None
@@ -609,8 +636,13 @@ def build_callout(
         except Exception:
             rd_phrase = ""
 
-    code = _decide_code(low, incident_phrase)
-    code_str = "Code 3 emergency" if code == "Code 3" else code
+    code = _decide_code(low, incident_phrase, agency_id=aid)
+    if code == "Code 3":
+        code_str = "Code 3 emergency"
+    elif aid == "lssd":
+        code_str = "Respond routine"
+    else:
+        code_str = code
     closing = _next_closing()
     narrative = _summarize_situation(t)
     last4 = _incident_last4(incident)
@@ -618,9 +650,50 @@ def build_callout(
     label = _incident_label(incident_phrase)
     spoken_loc = _repeat_for_air(loc) if loc else None
     where = f"at {spoken_loc}" if loc else None
-    lead_in = _division_opening(loc, division=division, is_update=is_update)
 
-    if sec:
+    assign_mode = (assignment or {}).get("mode") if isinstance(assignment, dict) else None
+    assign_unit = (assignment or {}).get("unit") if isinstance(assignment, dict) else None
+    assign_area = (assignment or {}).get("area") if isinstance(assignment, dict) else division
+
+    if assign_mode == "direct" and assign_unit:
+        if aid == "lssd":
+            lead_in = random.choice([
+                f"{assign_unit}, 10-23 for a call for service,",
+                f"{assign_unit}, handle",
+                f"{assign_unit}, respond to",
+            ])
+        else:
+            lead_in = random.choice([
+                f"{assign_unit}, respond to",
+                f"{assign_unit}, handle a radio call,",
+                f"{assign_unit}, {assign_unit}, take",
+            ])
+        if assign_area:
+            noun = "call for service" if aid == "lssd" else "call"
+            lead_in = f"{lead_in} a {assign_area} {noun}," if lead_in.endswith("to") else lead_in
+    elif assign_mode == "open_division" and assign_area:
+        if aid == "lssd":
+            lead_in = random.choice([
+                f"Any 10-8 {assign_area} unit,",
+                f"All {assign_area} units,",
+                f"Any available {assign_area} unit,",
+            ])
+        else:
+            lead_in = random.choice([
+                f"Any available {assign_area} unit,",
+                f"All {assign_area} units,",
+            ])
+    else:
+        lead_in = _division_opening(loc, division=assign_area, is_update=is_update)
+
+    if assign_mode == "direct" and assign_unit:
+        if sec:
+            head = f"{lead_in} {label} {where}." if where else f"{lead_in} {label}. Refer to CAD."
+        elif incident_phrase:
+            head = f"{lead_in} {incident_phrase} {where}." if where else f"{lead_in} {incident_phrase}. Refer to CAD."
+        else:
+            head = f"{lead_in} {spoken_loc}." if where else f"{lead_in} refer to CAD."
+    elif sec:
         head = f"{lead_in} {label} {where}." if where else f"{lead_in} {label}. Be advised, {_CAD_FALLBACK}."
     elif incident_phrase:
         head = f"{lead_in} we have {incident_phrase} {where}." if where else f"{lead_in} we have {incident_phrase}. Be advised, {_CAD_FALLBACK}."
@@ -640,10 +713,12 @@ def build_callout(
         parts.append(f"Incident {_spell_digits(last4)}.")
     if rd_phrase:
         parts.append(f"{rd_phrase}.")
-    parts.append(f"{code_str}.")
+    parts.append(f"{code_str}!" if code == "Code 3" else f"{code_str}.")
     if tac and code == "Code 3" and _PRIORITY.search(f"{low} {incident_phrase or ''}"):
-        parts.append("Refer to TAC-1.")
-    if nearby_units:
+        parts.append("Refer to L-TAC 1." if aid == "lssd" else "Refer to TAC-1.")
+    if assign_mode == "direct" and assign_unit:
+        parts.append("10-4 to acknowledge." if aid == "lssd" else "Confirm copy and respond.")
+    elif nearby_units:
         spoken_units = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
         if spoken_units:
             parts.append(unit_area_line(spoken_units, code == "Code 3"))
@@ -651,7 +726,10 @@ def build_callout(
             parts.append(closing)
     else:
         parts.append(closing)
-    return " ".join(p for p in parts if p).strip()
+    out = " ".join(p for p in parts if p).strip()
+    if aid == "lssd" and _rev is not None:
+        return _rev.enforce_agency_vocabulary(out, "lssd")
+    return strip_ten_codes(out) if aid == "lspd" else out
 
 
 def lspd_callout(text: str) -> str:
@@ -814,7 +892,6 @@ _RET_NO_RECORDS = [
 _RET_CAUTION_CLOSE = [
     "Use caution",
     "Advise if you need an additional unit",
-    "Handle code two",
     "Use caution on approach",
 ]
 
@@ -939,11 +1016,13 @@ def _build_plate_phrase(lead: str, r: dict) -> str:
 
 def build_mdc_response(result: dict, callsign=None, acknowledged=False) -> str:
     result = result or {}
+    aid = _active_agency_id()
     cs = _phon_cs(callsign)
+    ack_word = "10-4" if aid == "lssd" else "Copy"
     if acknowledged:
         lead = f"{cs}, " if cs else ""
     else:
-        lead = f"Copy, {cs}, " if cs else "Copy, "
+        lead = f"{ack_word}, {cs}, " if cs else f"{ack_word}, "
     lookup = result.get("lookup")
     if not result.get("found"):
         if lookup == "plate":
@@ -953,8 +1032,14 @@ def build_mdc_response(result: dict, callsign=None, acknowledged=False) -> str:
         tgt = result.get("target") or "that name"
         return f"{lead}no record on file for {tgt}, negative return."
     if lookup == "plate":
-        return _build_plate_phrase(lead, result)
-    return _build_name_phrase(lead, result)
+        out = _build_plate_phrase(lead, result)
+        return out
+    out = _build_name_phrase(lead, result)
+    if aid == "lssd" and (result.get("wanted") or result.get("has_warrants") is True):
+        fel = int(result.get("felony_count") or 0)
+        tag = "10-29F felony subject" if fel > 0 else "10-29M subject"
+        out = out.rstrip(".") + f", {tag}."
+    return out
 
 
 _DEFAULT_LSPD_PROMPT = (
@@ -1063,10 +1148,10 @@ _STYLE_ADDENDUM = (
     "never 'switch to TAC-1 now'.\n"
     "- Correct spelling of GTA V street and district names even when the caller "
     "misspells them: read the real name ('Little Seoul', not 'Little Soeul').\n"
-    "- DELIVERY: flat, even, unhurried, identical on every call. Do NOT act "
-    "excited, do NOT use exclamation marks, and do NOT write in capitals - a real "
-    "RTO reads a homicide in the same bored monotone as a parking complaint. "
-    "Emotional punctuation makes the voice engine speed up and change pitch.\n"
+    "- DELIVERY: brisk, authoritative, concise, matching vocal urgency to risk "
+    "(controlled and calm on Code 2 routine traffic; punchy with exclamation marks "
+    "on Code 3 emergencies, shots fired, pursuits, and officer/deputy distress). "
+    "Never mention any officer's or deputy's personal name on air — use ONLY unit call signs.\n"
     "- Refer to the caller as 'the RP' or 'reporting party'. If more than one "
     "person is calling it in, say 'multiple RPs reporting'. Never read names or "
     "phone numbers.\n"
@@ -1096,6 +1181,51 @@ _STYLE_ADDENDUM = (
 )
 
 
+_DEFAULT_LSSD_PROMPT = (
+    "You are a veteran Los Santos County Sheriff's Department (LSSD) dispatcher "
+    "at SCC (Sheriff's Communications Center / Sheriff's Control) for a GTA World "
+    "roleplay server, working the San Andreas Penal Code across Senora Station "
+    "(111 East County, 113 West County, 117 North Los Santos, 110T Traffic) and "
+    "Davis Station (282 West Davis, 283 East Davis, 285 East Los Santos, 289 Davis SPT).\n"
+    "\n"
+    "RESPONSE RULE: Recognize SCC as LSSD dispatch. Always say 'routine' for "
+    "non-emergent responses and 'Code 3' for emergent responses — NEVER assign a "
+    "numbered service code to a routine response. Allowed LSSD service codes ONLY: "
+    "Code 3, Code 4, Code 4A, Code 4N, Code 5, Code 6, Code 14, Code 20, and Code 77. "
+    "NEVER invent or borrow outside service code numbers or lettered Code 6 variants.\n"
+    "\n"
+    "LASD PROCEDURE & CODES: Address deputies as units or 'deputy'. Always say "
+    "'calls for service' (never 'niners' or '911 calls'). Use LSSD ten-codes "
+    "(10-4, 10-6, 10-7, 10-8, 10-15, 10-19, 10-20, 10-22, 10-23, 10-28/10-29, "
+    "10-31, 10-33, 10-97/'97 arrived, 10-98) and status codes (125..999).\n"
+    "\n"
+    "CALLSIGNS & DETECTIVES: Keep unit IDs exact (113A, 111D, 282T1, 289F1, "
+    "110S, 110D, D4/D5/D7, OSS, MCB). State bare penal/status numbers, incident "
+    "last four digits, exact supplied 4-digit RD, and 'routine' or 'Code 3'. "
+    "NEVER read caller names, phone numbers, or any deputy's personal name."
+)
+
+
+_LSSD_STYLE_ADDENDUM = (
+    "REALISM AND CADENCE (SCC / Sheriff's Control - always apply for LSSD):\n"
+    "- Speak as SCC (Sheriff's Communications Center) — say 'routine' for "
+    "non-emergent responses and 'Code 3' for emergent responses, and call emergency "
+    "incidents 'calls for service'. Address field personnel as deputies/units.\n"
+    "- Allowed LSSD service codes ONLY: Code 3, Code 4, Code 4A, Code 4N, Code 5, "
+    "Code 6, Code 14, Code 20, Code 77. NEVER invent or borrow any outside service "
+    "codes, lettered Code 6 variants, or routine-number codes.\n"
+    "- Use official GTA:W LSSD ten-codes (10-4, 10-6, 10-7, 10-8, 10-15, 10-19, "
+    "10-20, 10-22, 10-23, 10-28 wants/warrants check, 10-29F/M, 10-31, 10-33, "
+    "10-97/'97, 10-98) and status codes (125/125G, 201, 203, 207, 215, 306, "
+    "706/706B, 902R, 923, 997, 998, 999).\n"
+    "- Use APCO phonetics and keep LSSD unit IDs natural (113A, 111D, 282T1). "
+    "Refer felony stops to L-TAC and pursuits with airship/supervisor to A-TAC.\n"
+    "- State bare penal/status code numbers without saying 'penal code', exact "
+    "supplied 4-digit RD ('R D thirteen twelve'), and never read any caller's or "
+    "deputy's personal name."
+)
+
+
 class LLMProcessor:
     def __init__(self, cfg: dict):
         cfg = cfg or {}
@@ -1104,8 +1234,7 @@ class LLMProcessor:
         self.base_url = str(cfg.get("base_url", "https://api.openai.com/v1")).rstrip("/")
         self.model = cfg.get("model", "gpt-4o")
         self.api_key = cfg.get("api_key") or os.getenv("OPENAI_API_KEY", "")
-        base_prompt = cfg.get("system_prompt") or _DEFAULT_LSPD_PROMPT
-        self.system_prompt = base_prompt.rstrip() + "\n\n" + _STYLE_ADDENDUM
+        self._custom_prompt = cfg.get("system_prompt")
         self.timeout = int(cfg.get("timeout", 20))
         self.max_tokens = int(cfg.get("max_tokens") or 400)
         self.reasoning_effort = str(cfg.get("reasoning_effort", "low") or "low").lower()
@@ -1114,6 +1243,21 @@ class LLMProcessor:
         self.repeat_location = bool(cfg.get("repeat_location", True))
         set_repeat_location(self.repeat_location)
 
+    @property
+    def system_prompt(self) -> str:
+        aid = _active_agency_id()
+        if aid == "lssd":
+            default_sd = _agency.DEFAULT_LSSD_SYSTEM_PROMPT if _agency else _DEFAULT_LSSD_PROMPT
+            cand = str(self._custom_prompt or "").strip()
+            c_low = cand.lower()
+            bad_cand = ("lspd" in c_low or "code 2/3" in c_low or "code 2 or code 3" in c_low)
+            base_sd = cand if (cand and not bad_cand) else default_sd
+            return base_sd.rstrip() + "\n\n" + _LSSD_STYLE_ADDENDUM
+        default_pd = _agency.DEFAULT_LSPD_SYSTEM_PROMPT if _agency else _DEFAULT_LSPD_PROMPT
+        cand = str(self._custom_prompt or "").strip()
+        base_pd = cand if (cand and "LSSD" not in cand) else default_pd
+        return base_pd.rstrip() + "\n\n" + _STYLE_ADDENDUM
+
     @staticmethod
     def _format_call_input(
         incident: str | None,
@@ -1121,8 +1265,11 @@ class LLMProcessor:
         location: str | None,
         is_update: bool = False,
         nearby_units: list[str] | None = None,
+        ai_context: str | None = None,
     ) -> str:
         lines = []
+        if ai_context:
+            lines.append(ai_context)
         if is_update:
             lines.append("NOTE: This is an escalating UPDATE / additional RP on an active call at this location.")
         if incident:
@@ -1143,8 +1290,9 @@ class LLMProcessor:
                     d = _divisions.division_for_location(loc)
                     if d:
                         stn = d.get("station_id") or ""
+                        area_noun = _agency.active_agency().get("area_noun", "division").title() if _agency else "Division"
                         lines.append(
-                            f"Assigned Division: {d['name']}"
+                            f"Assigned {area_noun}: {d['name']}"
                             + (f" (Station {stn})" if stn else "")
                         )
                 except Exception:
@@ -1168,7 +1316,7 @@ class LLMProcessor:
         return self.emergency_only and not is_emergency(text)
 
     UNIT_VOICE_TYPES = {
-        "cad", "code6", "clear", "code7", "opg", "eow", "out_status", "radio",
+        "cad", "code6", "clear", "code7", "opg", "eow", "out_status", "responding", "channel_request", "radio",
     }
 
     def process(self, flag) -> str:
@@ -1177,10 +1325,16 @@ class LLMProcessor:
             return out
         ftype = flag.get("type") if isinstance(flag, dict) else None
         if ftype in self.UNIT_VOICE_TYPES:
-            return scrub_dispatch_voice(out)
+            out = scrub_dispatch_voice(out)
+        aid = _active_agency_id()
+        if aid == "lspd":
+            out = strip_ten_codes(out)
+        elif aid == "lssd" and _rev is not None:
+            out = _rev.enforce_agency_vocabulary(out, "lssd")
         return out
 
     def _dispatch_for(self, flag) -> str:
+        aid = _active_agency_id()
         if isinstance(flag, dict) and flag.get("type") == "panic":
             return build_panic_dispatch(
                 flag.get("name"), flag.get("location"), flag.get("callsign")
@@ -1194,13 +1348,26 @@ class LLMProcessor:
                 flag.get("details"),
                 flag.get("needs"),
                 bool(flag.get("priority")),
+                code6_variant=flag.get("code6_variant") or "6",
+                subcode=flag.get("subcode"),
             )
         if isinstance(flag, dict) and flag.get("type") == "clear":
             if flag.get("start_of_watch"):
-                return build_watch_start_ack(flag.get("callsign"))
-            return build_clear_ack(flag.get("callsign"))
+                return build_watch_start_ack(
+                    flag.get("callsign"),
+                    station=flag.get("station") or flag.get("location"),
+                )
+            return build_clear_ack(flag.get("callsign"), subcode=flag.get("subcode"))
+        if isinstance(flag, dict) and flag.get("type") == "channel_request":
+            return build_channel_request_ack(
+                flag.get("target_callsign") or flag.get("callsign"),
+                requester_callsign=flag.get("requester_callsign"),
+                channel=flag.get("channel"),
+            )
         if isinstance(flag, dict) and flag.get("type") == "code7":
-            return build_code_seven_ack(flag.get("callsign"), flag.get("location"))
+            return build_code_seven_ack(
+                flag.get("callsign"), flag.get("location"), subcode=flag.get("subcode")
+            )
         if isinstance(flag, dict) and flag.get("type") == "opg":
             return build_opg_ack(
                 flag.get("callsign"), flag.get("equipment"), flag.get("location")
@@ -1209,7 +1376,19 @@ class LLMProcessor:
             return build_watch_end_ack(flag.get("callsign"))
         if isinstance(flag, dict) and flag.get("type") == "out_status":
             return build_out_status_ack(
-                flag.get("callsign"), flag.get("mode"), flag.get("location")
+                flag.get("callsign"),
+                flag.get("mode"),
+                flag.get("location"),
+                subcode=flag.get("subcode"),
+                destination=flag.get("destination"),
+            )
+        if isinstance(flag, dict) and flag.get("type") == "responding":
+            return build_responding_ack(
+                flag.get("callsign"),
+                response_mode=flag.get("response_mode") or "routine",
+                location=flag.get("location"),
+                incident_context=flag.get("incident_context"),
+                addressed_scc=bool(flag.get("addressed_scc")),
             )
         if isinstance(flag, dict) and flag.get("type") == "alarm":
             return build_alarm_dispatch(
@@ -1218,6 +1397,7 @@ class LLMProcessor:
                 priority=bool(flag.get("priority")),
                 nearby_units=flag.get("nearby_units"),
                 division=flag.get("division"),
+                assignment=flag.get("assignment"),
             )
         if isinstance(flag, dict) and flag.get("type") == "radio":
             body = flag.get("body", "")
@@ -1230,18 +1410,22 @@ class LLMProcessor:
                 flag.get("incident_label"),
             )
             if self.enabled and self.api_key:
+                ai_ctx = flag.get("ai_context") or ""
+                ctx_block = f"{ai_ctx}\n" if ai_ctx else ""
+                ten_rule = (
+                    "This is Sheriff's Control using authentic LASD ten-codes and sheriff terminology.\n"
+                    if aid == "lssd"
+                    else "This is LSPD Control: do NOT assign a penal code and do NOT use ten-codes.\n"
+                )
                 out = self._api_rewrite(
-                    "Unit radio transmission on the base channel. This is NOT a "
-                    "911 call: acknowledge it as the dispatcher and do NOT assign "
-                    "a penal code.\n"
+                    "Unit radio transmission on the base channel. " + ten_rule + ctx_block +
                     "You are dispatch speaking TO the unit, so never repeat its "
                     "first person words: 'my location' is 'your location', "
                     "'I need' is 'you need', 'me' is 'you'.\n" + body
                 )
                 if out:
-                    return scrub_dispatch_voice(
-                        _ensure_rd(out, flag.get("location"))
-                    )
+                    res = scrub_dispatch_voice(_ensure_rd(out, flag.get("location")))
+                    return strip_ten_codes(res) if aid == "lspd" else res
             return offline
 
         if isinstance(flag, dict) and flag.get("type") == "call":
@@ -1251,6 +1435,8 @@ class LLMProcessor:
             is_update = bool(flag.get("is_update", False))
             nearby = flag.get("nearby_units") or None
             division = flag.get("division")
+            assignment = flag.get("assignment")
+            ai_ctx = flag.get("ai_context")
             if self._skip_non_emergency(situation):
                 return ""
             offline = build_callout(
@@ -1259,21 +1445,26 @@ class LLMProcessor:
                 is_update=is_update,
                 nearby_units=nearby,
                 division=division,
+                assignment=assignment,
             )
             if self.enabled and self.api_key:
                 user = self._format_call_input(
                     incident, situation, location,
                     is_update=is_update,
                     nearby_units=nearby,
+                    ai_context=ai_ctx,
                 )
                 out = self._api_rewrite(user)
                 if out:
-                    return _ensure_rd(out, location or geo_find_place_in_text(situation))
+                    res = _ensure_rd(out, location or geo_find_place_in_text(situation))
+                    return strip_ten_codes(res) if aid == "lspd" else res
             return offline if self.enabled else _strip_phone(situation)
 
         body = flag.get("body") if isinstance(flag, dict) else str(flag)
         is_update = bool(flag.get("is_update", False)) if isinstance(flag, dict) else False
         nearby = (flag.get("nearby_units") or None) if isinstance(flag, dict) else None
+        assignment = flag.get("assignment") if isinstance(flag, dict) else None
+        ai_ctx = flag.get("ai_context") if isinstance(flag, dict) else None
         cleaned = _clean_ocr(body)
         if not cleaned.strip():
             return ""
@@ -1284,13 +1475,18 @@ class LLMProcessor:
             tac=self.tac_referral,
             is_update=is_update,
             nearby_units=nearby,
+            assignment=assignment,
         )
         if self.enabled and self.api_key:
             out = self._api_rewrite(
-                self._format_call_input(None, cleaned, None, is_update=is_update, nearby_units=nearby)
+                self._format_call_input(
+                    None, cleaned, None,
+                    is_update=is_update, nearby_units=nearby, ai_context=ai_ctx,
+                )
             )
             if out:
-                return _ensure_rd(out, geo_find_place_in_text(cleaned))
+                res = _ensure_rd(out, geo_find_place_in_text(cleaned))
+                return strip_ten_codes(res) if aid == "lspd" else res
         return offline if self.enabled else body
 
     @staticmethod
@@ -1363,7 +1559,12 @@ class LLMProcessor:
                 "directly with the call sign and the findings."
             )
         user = "\n".join(header) + "\n\n--- MDC PAGE TEXT ---\n" + page_text
-        return self._api_rewrite_prompt(user, _MDC_PAGE_PROMPT + _NO_TEN_CODES_RULE)
+        mdc_prompt = _MDC_PAGE_PROMPT
+        if _active_agency_id() == "lssd":
+            mdc_prompt = mdc_prompt + "\nLSSD: Use 10-4, 10-29F (felony wants) or 10-29M (misdemeanor) as appropriate."
+        else:
+            mdc_prompt = mdc_prompt + _NO_TEN_CODES_RULE
+        return self._api_rewrite_prompt(user, mdc_prompt)
 
     _REASONING_HINTS = (
         "gpt-oss", "o1", "o3", "o4", "deepseek-r", "-r1", "qwq", "reasoning", "magistral",
@@ -1559,6 +1760,9 @@ def phonetic_callsign(callsign: str) -> str:
     mt = _TRAILING_K9_RE.match(raw)
     if mt and mt.group(1).strip():
         return (phonetic_callsign(mt.group(1)) + " K nine").strip()
+
+    if re.match(r"^(?:11\d|28\d)[A-Za-z0-9/]*$", raw) or re.match(r"^(?:D[457]|OSS|MCB)(?:[\s\-]?\d+)?$", raw, re.I):
+        return re.sub(r"[\s\-]+", "", raw).upper()
 
     tokens = re.findall(r"\d+|[A-Za-z]+", raw)
     has_digit = any(t.isdigit() for t in tokens)
@@ -1791,6 +1995,7 @@ def _build_intent_dispatch(
             rd = ""
     ask = str(needs or "").lower()
     hot = bool(priority) or ask == "backup"
+    is_lssd = _active_agency_id() == "lssd"
 
     parts: list[str] = []
     if incident and ask == "backup":
@@ -1820,6 +2025,8 @@ def _build_intent_dispatch(
         parts.append(f"{rd}.")
     if hot:
         parts.append("Code 3, respond emergency and identify.")
+    elif is_lssd:
+        parts.append("Any 10-8 unit to handle, respond routine, identify.")
     else:
         parts.append("Any available unit to handle, Code 2, identify.")
     return " ".join(parts)
@@ -1868,29 +2075,48 @@ def _build_radio_dispatch(
                 unit, location or loc, needs, priority, incident
             )
 
-    if _OFFICER_DISTRESS.search(low):
-        who = unit or "a unit"
+    is_lssd = _active_agency_id() == "lssd"
+    if _OFFICER_DISTRESS.search(low) or (is_lssd and re.search(r"\b(?:997|998|999|10[- ]?33|923)\b", low)):
+        who = unit or ("a deputy" if is_lssd else "a unit")
         where = f" at {loc}" if loc else ", refer to CAD for location"
-        if re.search(r"shots fired", low):
+        if re.search(r"shots fired|\b998\b|\b923\b", low):
+            if is_lssd:
+                return (
+                    f"All units, 10-33, 998! {who} involved in shooting"
+                    f"{where}!{rd_str} All 10-8 units respond Code 3, refer to L-TAC 1, "
+                    f"identify."
+                )
             return (
                 f"All units, all units! Shots fired, shots fired! {who}"
                 f"{where}!{rd_str} All units in the vicinity, respond Code 3! "
-                f"Additional units and an air unit, refer to TAC-1. "
+                f"Additional units and an air unit, refer to L-TAC 1. "
                 f"Units responding, identify."
+            )
+        if is_lssd:
+            code_num = "997" if re.search(r"\b997\b", low) else "999"
+            return (
+                f"All units, 10-33, {code_num}! {who} requires emergency assistance{where}!{rd_str} "
+                f"All 10-8 units respond Code 3, refer to L-TAC 1, identify."
             )
         return (
             f"All units, all units! {who} is in distress{where}!{rd_str} "
-            f"All available units respond Code 3! Refer to TAC-1. "
+            f"All available units respond Code 3! Refer to L-TAC 1. "
             f"Units responding, identify."
         )
     if _PURSUIT_RE.search(low):
+        if is_lssd:
+            return (
+                f"All units, 10-33! {unit_str}in pursuit{loc_str}!{rd_str} "
+                f"Airship and supervisor, refer to A-TAC 1. All 10-8 units to assist, "
+                f"Code 3, identify."
+            )
         return (
             f"All units! {unit_str}in pursuit{loc_str}!{rd_str} Clear the channel, "
             f"this is now a priority, Code 3! Air unit and additional ground units, "
-            f"refer to TAC-1. Units to assist, identify."
+            f"refer to L-TAC 1. Units to assist, identify."
         )
     if _CODE6_RE.search(low):
-        base = f"Control copies, {unit_str}code six{loc_or_cad}."
+        base = f"{'10-4' if is_lssd else 'Control copies'}, {unit_str}{'10-97' if is_lssd else 'code six'}{loc_or_cad}."
         if _BACKUP_RE.search(low):
             who = unit or "the unit"
             return (
@@ -1899,6 +2125,8 @@ def _build_radio_dispatch(
             )
         if _ADDITIONAL_RE.search(low):
             who = unit or "the unit"
+            if is_lssd:
+                return f"{base} Additional unit requested for {who}, respond routine. Any 10-8 unit to handle and identify."
             return (
                 f"{base} Additional unit requested for {who}, Code 2. Any "
                 f"available unit to handle and identify."
@@ -1911,17 +2139,20 @@ def _build_radio_dispatch(
             f"respond emergency and identify."
         )
     if _ADDITIONAL_RE.search(low):
+        ack_p = "10-4" if is_lssd else "Control copies"
+        resp_tag = "respond routine" if is_lssd else "Code 2"
         if unit:
             return (
-                f"Control copies, {unit} requesting an additional unit{loc_or_cad}, "
-                f"Code 2. Any available unit to handle and identify."
+                f"{ack_p}, {unit} requesting an additional unit{loc_or_cad}, "
+                f"{resp_tag}. Any {'10-8' if is_lssd else 'available'} unit to handle and identify."
             )
         return (
-            f"Dispatch, an additional unit is requested{loc_or_cad}, "
-            f"Code 2. Any available unit to handle and identify."
+            f"{'SCC' if is_lssd else 'Dispatch'}, an additional unit is requested{loc_or_cad}, "
+            f"{resp_tag}. Any {'10-8' if is_lssd else 'available'} unit to handle and identify."
         )
     summary = _summarize_situation(raw, voice="unit")
-    return f"Control copies, {unit_str}{summary}{loc_str}. Units to assist, identify."
+    ack_p = "10-4" if is_lssd else "Control copies"
+    return f"{ack_p}, {unit_str}{summary}{loc_str}. Units to assist, identify."
 
 
 def build_panic_dispatch(
@@ -1929,8 +2160,9 @@ def build_panic_dispatch(
     location: str | None = None,
     callsign: str | None = None,
 ) -> str:
+    aid = _active_agency_id()
     unit = phonetic_callsign(callsign) if callsign else ""
-    ident = unit or "An officer"
+    ident = unit or ("A deputy" if aid == "lssd" else "An officer")
     loc = _usable_location(location) if location else None
     rd_str = ""
     if loc:
@@ -1943,6 +2175,12 @@ def build_panic_dispatch(
         except Exception:
             pass
     loc_str = f" at {_repeat_for_air(loc)}" if loc else ""
+    if aid == "lssd":
+        return (
+            f"All units, 10-33, 999! {ident} is in distress{loc_str}!{rd_str} "
+            f"All available units respond Code 3! Refer to L-TAC 1. Units responding, "
+            f"identify."
+        )
     return (
         f"All units, all units! {ident} is in distress and requires immediate "
         f"response{loc_str}!{rd_str} Respond Code 3! Refer to TAC-1. Units en route, "
@@ -1950,14 +2188,45 @@ def build_panic_dispatch(
     )
 
 
+_RECENT_PHRASE_IDX: dict[str, list[int]] = {}
+
+
+def _pick_varied(bucket: str, options: list[str]) -> str:
+    if not options:
+        return ""
+    if len(options) == 1:
+        return options[0]
+    hist = _RECENT_PHRASE_IDX.get(bucket, [])
+    max_hist = 1 if len(options) <= 2 else 2
+    pool = [i for i in range(len(options)) if i not in hist[-max_hist:]]
+    if not pool:
+        pool = [i for i in range(len(options)) if i != hist[-1]] if hist else list(range(len(options)))
+    idx = random.choice(pool)
+    hist.append(idx)
+    if len(hist) > 4:
+        hist = hist[-4:]
+    _RECENT_PHRASE_IDX[bucket] = hist
+    return options[idx]
+
+
 def build_cad_ack(callsign: str | None = None, what: str | None = "CAD") -> str:
+    aid = _active_agency_id()
     unit = phonetic_callsign(callsign) if callsign else "Unit"
     what = (what or "CAD").strip()
-    if what.lower() == "cad":
-        phrase = "updating your CAD"
-    else:
-        phrase = f"updating your CAD {what}"
-    return f"{unit}, copy, {phrase}."
+    phrase = "updating your CAD" if what.lower() == "cad" else f"updating your CAD {what}"
+    if aid == "lssd":
+        return _pick_varied("cad_lssd", [
+            f"10-4 {unit}, {phrase}.",
+            f"{unit}, 10-4, {phrase}.",
+            f"Copy {unit}, {phrase}.",
+            f"SCC copies {unit}, {phrase}.",
+        ])
+    return _pick_varied("cad_lspd", [
+        f"{unit}, copy, {phrase}.",
+        f"Copy {unit}, {phrase}.",
+        f"{unit}, roger, {phrase}.",
+        f"Control copies {unit}, {phrase}.",
+    ])
 
 
 _CODE_SIX_OPENERS = [
@@ -1998,11 +2267,65 @@ def build_code_six_ack(
     details: str | None = None,
     needs: str | None = None,
     priority: bool = False,
+    code6_variant: str = "6",
+    subcode: str | None = None,
 ) -> str:
+    aid = _active_agency_id()
+    ag = _agency.get_agency(aid) if _agency else {}
     unit = phonetic_callsign(callsign) if callsign else "Unit"
-    opener = random.choice(_CODE_SIX_OPENERS)
+    is_det = bool(_agency and _agency.is_agency_detective(callsign, aid))
     loc = _usable_location(location) or (location.strip() if location else None)
     loc_str = f" at {loc}" if loc else ""
+    var = str(code6_variant or "6").upper()
+    sc = str(subcode or "").strip()
+
+    if aid == "lspd" and var in ("6A", "6C", "6G", "6M"):
+        tmap = ag.get("ack_code6_templates") or {}
+        if var in tmap:
+            return _pick_varied(f"code6_{var}_lspd", list(tmap[var])).format(unit=unit, loc_str=loc_str)
+
+    if is_det and ag.get("ack_detective_templates"):
+        return _pick_varied(f"code6_det_{aid}", list(ag["ack_detective_templates"])).format(unit=unit, loc_str=loc_str)
+
+    if aid == "lssd":
+        tail = ""
+        if details:
+            d = details.strip(" .,-")
+            if d and not re.match(r"(?i)with\b", d):
+                d = "with " + d
+            if d:
+                tail = f", {d}"
+        if sc == "Code 77":
+            where = f" at {loc}" if loc else ""
+            return f"10-4 {unit}, Code 77 possible ambush{loc_str}{tail}! All 10-8 units, respond Code 3 to assist {unit}{where}, identify."
+        if sc == "Code 5":
+            return _pick_varied("code5_lssd", [
+                f"10-4 {unit}, showing you Code 5 stakeout{loc_str}{tail}. All units stay clear unless emergency.",
+                f"Copy {unit}, Code 5 stakeout{loc_str}{tail}. All units hold off unless emergency.",
+                f"SCC copies {unit}, you're Code 5{loc_str}{tail}. All units stay away unless emergency.",
+            ])
+        if needs:
+            where = f" at {loc}" if loc else ""
+            hot = bool(priority) or str(needs).lower() == "backup"
+            status_lbl = sc if sc in ("10-97", "Code 6") else "Code 6"
+            if hot:
+                return f"10-4 {unit}, showing you {status_lbl}{loc_str}{tail}. All 10-8 units, backup requested for {unit}{where}, refer to L-TAC 1, respond Code 3, identify."
+            return f"10-4 {unit}, showing you {status_lbl}{loc_str}{tail}. Any 10-8 unit to assist {unit}{where}, respond routine."
+        if sc == "10-97":
+            return _pick_varied("code6_1097_lssd", [
+                f"10-4 {unit}, showing you 10-97{loc_str}{tail}.",
+                f"Copy {unit}, 10-97 on scene{loc_str}{tail}.",
+                f"SCC copies {unit}, arrived 10-97{loc_str}{tail}.",
+                f"Roger {unit}, got you 10-97{loc_str}{tail}.",
+            ])
+        return _pick_varied("code6_6_lssd", [
+            f"10-4 {unit}, showing you Code 6{loc_str}{tail}.",
+            f"Copy {unit}, Code 6{loc_str}{tail}.",
+            f"SCC copies {unit}, out Code 6{loc_str}{tail}.",
+            f"Roger {unit}, marking you Code 6{loc_str}{tail}.",
+        ])
+
+    opener = _pick_varied("code6_open_lspd", _CODE_SIX_OPENERS)
     tail = ""
     if details:
         d = details.strip(" .,-")
@@ -2014,9 +2337,9 @@ def build_code_six_ack(
         where = f" at {loc}" if loc else ""
         hot = bool(priority) or str(needs).lower() == "backup"
         pool = _CODE_SIX_BACKUP_ACKS if hot else _CODE_SIX_ASSIST_ACKS
-        assist = random.choice(pool).format(unit=unit, where=where)
+        assist = _pick_varied("code6_need_lspd_" + ("hot" if hot else "add"), pool).format(unit=unit, where=where)
         return f"Copy {unit}, {opener}{loc_str}{tail}. {assist}"
-    closer = random.choice(_CODE_SIX_CLOSERS)
+    closer = _pick_varied("code6_close_lspd", _CODE_SIX_CLOSERS)
     return f"Copy {unit}, {opener}{loc_str}{tail}.{closer}".rstrip()
 
 
@@ -2032,9 +2355,43 @@ _CLEAR_ACKS = [
 ]
 
 
-def build_clear_ack(callsign: str | None = None) -> str:
+def build_clear_ack(callsign: str | None = None, subcode: str | None = None) -> str:
+    aid = _active_agency_id()
     unit = phonetic_callsign(callsign) if callsign else "Unit"
-    return random.choice(_CLEAR_ACKS).format(unit=unit)
+    sc = str(subcode or "").strip()
+    if aid == "lssd":
+        if sc == "Code 4A":
+            return _pick_varied("clr_4a_lssd", [
+                f"10-4 {unit}, Code 4A, no further assistance required, scene remaining active.",
+                f"Copy {unit}, Code 4A, holding at scene, no other units needed.",
+                f"SCC copies {unit}, Code 4A, scene not yet secure.",
+            ])
+        if sc == "Code 4N":
+            return _pick_varied("clr_4n_lssd", [
+                f"10-4 {unit}, Code 4N, no evidence found, showing you 10-8 in service.",
+                f"Copy {unit}, Code 4N, marking you 10-8 for calls for service.",
+                f"SCC copies {unit}, Code 4N, you're back 10-8 in service.",
+            ])
+        if sc == "Code 14":
+            return _pick_varied("clr_14_lssd", [
+                f"10-4 {unit}, Code 14, scene concluded. All attached units showing 10-8 in service.",
+                f"Copy {unit}, Code 14, call concluded. All attached units 10-8.",
+                f"SCC copies {unit}, Code 14, all attached units cleared 10-8.",
+            ])
+        if sc == "10-98":
+            return _pick_varied("clr_1098_lssd", [
+                f"10-4 {unit}, 10-98 finished with assignment, showing you 10-8.",
+                f"Copy {unit}, 10-98 complete, you're back 10-8 in service.",
+                f"SCC copies {unit}, 10-98, showing you 10-8 for calls for service.",
+                f"Roger {unit}, assignment finished, marking you 10-8.",
+            ])
+        pool = list(_agency.get_agency("lssd")["ack_clear_templates"]) if _agency else [f"10-4 {{unit}}, showing you 10-8."]
+        pool.extend([
+            "SCC copies {unit}, 10-8 and available.",
+            "Roger {unit}, got you back 10-8 in service.",
+        ])
+        return _pick_varied("clr_108_lssd", pool).format(unit=unit)
+    return _pick_varied("clr_lspd", _CLEAR_ACKS).format(unit=unit)
 
 
 _WATCH_START_ACKS = [
@@ -2045,13 +2402,73 @@ _WATCH_START_ACKS = [
     "{unit}, copy, showing you on the air, be safe out there.",
     "Copy {unit}, have a safe tour, showing you in service.",
     "{unit}, roger, logged on and in service, stay safe.",
-    "{unit}, copy, you're in service, have a safe shift.",
+    "{unit}, copy, you're clear and in service.",
 ]
 
 
-def build_watch_start_ack(callsign: str | None = None) -> str:
+def build_watch_start_ack(callsign: str | None = None, station: str | None = None) -> str:
     unit = phonetic_callsign(callsign) if callsign else "Unit"
-    return random.choice(_WATCH_START_ACKS).format(unit=unit)
+    aid = _active_agency_id()
+    stn = _spoken_location(station) if station else None
+    if stn and stn.lower() in ("station", "your location", "my location", "our location"):
+        stn = None
+    if aid == "lssd":
+        if stn:
+            return _pick_varied("ws_stn_lssd", [
+                f"10-4 {unit}, showing you 10-8 from {stn}, have a safe shift.",
+                f"Copy {unit}, logged on 10-8 out of {stn} for calls for service, stay safe.",
+                f"10-4 {unit}, start of watch out of {stn}, you're 10-8.",
+                f"SCC copies {unit}, 10-8 from {stn}, have a good tour.",
+                f"Roger {unit}, showing you in service out of {stn}, stay safe out there.",
+                f"10-4 {unit}, on the air 10-8 from {stn}.",
+            ])
+        return _pick_varied("ws_plain_lssd", [
+            f"10-4 {unit}, showing you 10-8 in service, have a safe shift.",
+            f"Copy {unit}, logged on 10-8 for calls for service, stay safe out there.",
+            f"SCC copies {unit}, you're 10-8 on the air, have a good shift.",
+            f"Roger {unit}, 10-8 in service, stay safe.",
+            f"10-4 {unit}, marked 10-8 and ready for calls for service.",
+        ])
+    if stn:
+        return _pick_varied("ws_stn_lspd", [
+            f"{unit}, copy, clear from {stn}, have a safe shift.",
+            f"Copy {unit}, showing you clear from {stn} and in service, stay safe.",
+            f"Roger {unit}, logged on from {stn}, have a good watch.",
+            f"{unit}, Control copies, out of {stn} and available for calls.",
+            f"Copy {unit}, start of watch from {stn}, be safe out there.",
+            f"Roger {unit}, you're on the air from {stn}, have a safe tour.",
+        ])
+    return _pick_varied("ws_plain_lspd", _WATCH_START_ACKS).format(unit=unit)
+
+
+def build_channel_request_ack(
+    target_callsign: str | None = None,
+    requester_callsign: str | None = None,
+    channel: str | None = None,
+) -> str:
+    aid = _active_agency_id()
+    target = phonetic_callsign(target_callsign) if target_callsign else "Unit"
+    req = phonetic_callsign(requester_callsign) if requester_callsign else ""
+    chan = str(channel or "the tactical channel").strip()
+    if req:
+        if aid == "lssd":
+            return _pick_varied("chreq_req_lssd", [
+                f"{target}, {req} is requesting you on {chan}.",
+                f"{target}, 10-31 to {chan}, {req} is asking for you.",
+                f"{target}, {req} wants you over on {chan}.",
+                f"10-4 {target}, {req} is looking for you on {chan}.",
+            ])
+        return _pick_varied("chreq_req_lspd", [
+            f"{target}, {req} is requesting you on {chan}.",
+            f"{target}, {req} is asking for you on {chan}.",
+            f"{target}, {req} wants you over on {chan}.",
+            f"{target}, switch to {chan}, {req} is looking for you.",
+        ])
+    return _pick_varied(f"chreq_anon_{aid}", [
+        f"{target}, you are requested on {chan}.",
+        f"{target}, switch over to {chan}.",
+        f"{target}, you're wanted on {chan}.",
+    ])
 
 
 _CODE_SEVEN_ACKS = [
@@ -2067,11 +2484,27 @@ _CODE_SEVEN_ACKS = [
 def build_code_seven_ack(
     callsign: str | None = None,
     location: str | None = None,
+    subcode: str | None = None,
 ) -> str:
     unit = phonetic_callsign(callsign) if callsign else "Unit"
     loc = _usable_location(location) or (location.strip() if location else None)
     loc_str = f" at {loc}" if loc else ""
-    return random.choice(_CODE_SEVEN_ACKS).format(unit=unit, loc=loc_str)
+    sc = str(subcode or "").strip()
+    if _active_agency_id() == "lssd":
+        if sc == "10-6":
+            return _pick_varied("c7_106_lssd", [
+                f"10-4 {unit}, showing you 10-6 busy{loc_str}.",
+                f"Copy {unit}, out 10-6 busy{loc_str}, advise when 10-8.",
+                f"SCC copies {unit}, marked 10-6{loc_str}.",
+                f"Roger {unit}, showing you 10-6{loc_str}.",
+            ])
+        return _pick_varied("c7_107_lssd", [
+            f"10-4 {unit}, showing you 10-7 out of service{loc_str}.",
+            f"Copy {unit}, 10-7{loc_str}, advise SCC when 10-8 in service.",
+            f"SCC copies {unit}, marked 10-7 out of service{loc_str}.",
+            f"Roger {unit}, you're 10-7{loc_str}.",
+        ])
+    return _pick_varied("c7_lspd", _CODE_SEVEN_ACKS).format(unit=unit, loc=loc_str)
 
 
 _LOC_ABBREV = {
@@ -2088,10 +2521,14 @@ _LOC_ABBREV = {
 def expand_location_abbrev(text):
     if not text:
         return text
-    out = str(text)
-    for abbr, full in _LOC_ABBREV.items():
-        out = re.sub(r"\b" + abbr + r"\b", full, out)
-    return out
+    try:
+        from modules import radio_events as _rev
+        return _rev.expand_station_name(text, _active_agency_id())
+    except Exception:
+        out = str(text)
+        for abbr, full in _LOC_ABBREV.items():
+            out = re.sub(r"\b" + abbr + r"\b", full, out)
+        return out
 
 
 _FIRST_PERSON_LOC_RE = re.compile(
@@ -2136,11 +2573,26 @@ def build_opg_ack(
     equipment: str | None = None,
     location: str | None = None,
 ) -> str:
+    aid = _active_agency_id()
     unit = phonetic_callsign(callsign) if callsign else "Unit"
+    if aid == "lssd":
+        what = f"a Public Works {equipment}" if equipment else "Public Works tow"
+        loc = _spoken_location(location)
+        if loc:
+            return _pick_varied("opg_loc_lssd", [
+                f"10-4 {unit}, {what} notified and en route to {loc}.",
+                f"Copy {unit}, starting {what} to {loc}.",
+                f"SCC copies {unit}, {what} rolling to {loc}.",
+            ])
+        return _pick_varied("opg_noloc_lssd", [
+            f"10-4 {unit}, {what} is on the way to your 10-20.",
+            f"Copy {unit}, {what} notified, rolling to your location.",
+            f"SCC copies {unit}, {what} en route to your 10-20.",
+        ])
     what = "an O.P.G. " + equipment if equipment else "the Official Police Garage"
     loc = _spoken_location(location)
     pool = _OPG_ACKS_LOC if loc else _OPG_ACKS_NOLOC
-    return random.choice(pool).format(unit=unit, what=what, loc=loc or "")
+    return _pick_varied("opg_" + ("loc" if loc else "noloc") + "_lspd", pool).format(unit=unit, what=what, loc=loc or "")
 
 
 _WATCH_END_ACKS = [
@@ -2154,7 +2606,14 @@ _WATCH_END_ACKS = [
 
 def build_watch_end_ack(callsign: str | None = None) -> str:
     unit = phonetic_callsign(callsign) if callsign else "Unit"
-    return random.choice(_WATCH_END_ACKS).format(unit=unit)
+    if _active_agency_id() == "lssd":
+        return _pick_varied("eow_lssd", [
+            f"10-4 {unit}, showing you 10-7, end of watch. Get home safe.",
+            f"Copy {unit}, 10-7 off duty, good shift out there.",
+            f"SCC copies {unit}, logged off 10-7, end of watch, drive safe.",
+            f"Roger {unit}, end of watch acknowledged, you're 10-7.",
+        ])
+    return _pick_varied("eow_lspd", _WATCH_END_ACKS).format(unit=unit)
 
 
 _OUT_TO_ACKS = [
@@ -2176,17 +2635,128 @@ def build_out_status_ack(
     callsign: str | None = None,
     mode: str | None = "to",
     location: str | None = None,
+    subcode: str | None = None,
+    destination: str | None = None,
 ) -> str:
+    aid = _active_agency_id()
     unit = phonetic_callsign(callsign) if callsign else "Unit"
-    loc = _spoken_location(location) or "your location"
+    sc = str(subcode or mode or "to").lower()
+    raw_loc = _spoken_location(location)
+    raw_dest = _spoken_location(destination) if destination else None
+    loc = raw_loc or ("station" if aid == "lssd" else "your location")
+    if aid == "lssd":
+        if sc == "10-15":
+            at_part = f" at {raw_loc}" if raw_loc else ""
+            if raw_dest:
+                return _pick_varied("out_1015_dest_lssd", [
+                    f"10-4 {unit}, showing you 10-15 prisoner in custody{at_part}, 10-19 to {raw_dest}.",
+                    f"Copy {unit}, 10-15 one in custody{at_part}, en route 10-19 to {raw_dest}.",
+                    f"SCC copies {unit}, 10-15{at_part}, 10-19 to {raw_dest}.",
+                ])
+            return _pick_varied("out_1015_lssd", [
+                f"10-4 {unit}, showing you 10-15 prisoner in custody{at_part}, advise your 10-19.",
+                f"Copy {unit}, 10-15 one in custody{at_part}, let SCC know your 10-19.",
+                f"SCC copies {unit}, 10-15{at_part}, advise when 10-19.",
+            ])
+        if sc == "10-19":
+            return _pick_varied("out_1019_lssd", [
+                f"10-4 {unit}, showing you 10-19 returning to {loc}.",
+                f"Copy {unit}, 10-19 en route back to {loc}.",
+                f"SCC copies {unit}, returning to {loc}, 10-19.",
+            ])
+        verb = "out at" if sc in ("at", "out_at") else "out to"
+        dest = raw_loc or "your 10-20"
+        return _pick_varied("out_loc_lssd", [
+            f"10-4 {unit}, showing you {verb} {dest}, 10-6 busy.",
+            f"Copy {unit}, marked {verb} {dest}, 10-6.",
+            f"SCC copies {unit}, {verb} {dest}, advise when 10-8.",
+        ])
     pool = _OUT_AT_ACKS if str(mode or "to").lower() == "at" else _OUT_TO_ACKS
-    return random.choice(pool).format(unit=unit, loc=loc)
+    return _pick_varied("out_" + ("at" if str(mode or "to").lower() == "at" else "to") + "_lspd", pool).format(unit=unit, loc=loc)
 
 
-_ALARM_CALLS = [
+def build_responding_ack(
+    callsign: str | None = None,
+    response_mode: str = "routine",
+    location: str | None = None,
+    incident_context: dict | None = None,
+    addressed_scc: bool = False,
+) -> str:
+    aid = _active_agency_id()
+    unit = phonetic_callsign(callsign) if callsign else "Unit"
+    mode_l = str(response_mode or "routine").lower()
+    is_c3 = mode_l == "code3"
+    mode_phrase = "Code 3" if is_c3 else ("routine" if aid == "lssd" else "Code 2")
+    ctx = incident_context if isinstance(incident_context, dict) else None
+    status = str((ctx or {}).get("status") or "").lower()
+    inc = (ctx or {}).get("incident")
+    loc = _spoken_location(location) if location else None
+
+    if aid == "lssd":
+        if status == "matched" and inc is not None:
+            inc_loc = _spoken_location(getattr(inc, "location", None))
+            inc_id = str(getattr(inc, "incident_id", "") or "")
+            id_tail = f"incident {_spell_digits(inc_id[-4:])}" if inc_id and inc_id.isdigit() else "the last call for service"
+            where = f" at {inc_loc}" if inc_loc else ""
+            return _pick_varied("resp_match_lssd", [
+                f"10-4 {unit}, showing you {mode_phrase} to {id_tail}{where}.",
+                f"Copy {unit}, en route {mode_phrase} to {id_tail}{where}.",
+                f"SCC copies {unit}, marked responding {mode_phrase} to {id_tail}{where}.",
+            ])
+        if status == "ambiguous":
+            return _pick_varied("resp_amb_lssd", [
+                f"10-4 {unit}, showing you en route {mode_phrase}, advise which call for service.",
+                f"Copy {unit}, marked {mode_phrase}, confirm which call you're responding to.",
+                f"SCC copies {unit}, en route {mode_phrase}, specify which call for service.",
+            ])
+        if loc:
+            return _pick_varied("resp_loc_lssd", [
+                f"10-4 {unit}, showing you {mode_phrase} to {loc}.",
+                f"Copy {unit}, en route {mode_phrase} toward {loc}.",
+                f"SCC copies {unit}, responding {mode_phrase} to {loc}.",
+            ])
+        return _pick_varied("resp_plain_lssd", [
+            f"10-4 {unit}, showing you en route {mode_phrase}.",
+            f"Copy {unit}, marked responding {mode_phrase}.",
+            f"SCC copies {unit}, showing you {mode_phrase}.",
+        ])
+
+    if status == "matched" and inc is not None:
+        inc_loc = _spoken_location(getattr(inc, "location", None))
+        where = f" at {inc_loc}" if inc_loc else ""
+        return _pick_varied("resp_match_lspd", [
+            f"Copy {unit}, showing you en route {mode_phrase}{where}.",
+            f"{unit}, roger, responding {mode_phrase}{where}.",
+            f"Control copies {unit}, en route {mode_phrase}{where}.",
+        ])
+    if status == "ambiguous":
+        return _pick_varied("resp_amb_lspd", [
+            f"Copy {unit}, showing you en route {mode_phrase}, advise which incident.",
+            f"Control copies {unit}, marked {mode_phrase}, confirm which call.",
+        ])
+    if loc:
+        return _pick_varied("resp_loc_lspd", [
+            f"Copy {unit}, showing you en route {mode_phrase} to {loc}.",
+            f"{unit}, roger, responding {mode_phrase} to {loc}.",
+            f"Control copies {unit}, en route {mode_phrase} toward {loc}.",
+        ])
+    return _pick_varied("resp_plain_lspd", [
+        f"Copy {unit}, showing you en route {mode_phrase}.",
+        f"{unit}, roger, responding {mode_phrase}.",
+        f"Control copies {unit}, marked {mode_phrase}.",
+    ])
+
+
+_ALARM_CALLS_LSPD = [
     "{lead} {kind} alarm activation at {loc}.{rd} Any available unit to respond, Code 2.",
     "{lead} {kind} alarm at {loc}.{rd} Any unit available to handle, Code 2.",
     "{lead} be advised, {kind} alarm activation at {loc}.{rd} Respond Code 2 and advise.",
+]
+
+_ALARM_CALLS_LSSD = [
+    "{lead} {kind} alarm activation at {loc}.{rd} Any 10-8 unit to respond routine.",
+    "{lead} {kind} alarm at {loc}.{rd} Any 10-8 unit to handle, respond routine.",
+    "{lead} be advised, {kind} alarm activation at {loc}.{rd} Respond routine and advise.",
 ]
 
 _ALARM_PRIORITY_CALLS = [
@@ -2194,10 +2764,16 @@ _ALARM_PRIORITY_CALLS = [
     "{lead} {kind} alarm triggered at {loc}.{rd} Respond Code 3, use caution on approach.",
 ]
 
-_VEHICLE_ALARM_CALLS = [
+_VEHICLE_ALARM_CALLS_LSPD = [
     "{lead} be advised, security firm reports a vehicle alarm activation on {what}, closest street {loc}.{rd} Any unit in the area to check for a possible 306 grand theft auto, Code 2.",
     "{lead} vehicle alarm triggered on {what}, last seen near {loc}.{rd} Any available unit in the vicinity to investigate, Code 2.",
     "{lead} security firm vehicle alarm on {what}, closest street {loc}.{rd} Check the area for a possible vehicle theft, Code 2.",
+]
+
+_VEHICLE_ALARM_CALLS_LSSD = [
+    "{lead} be advised, security firm reports a vehicle alarm activation on {what}, closest street {loc}.{rd} Any 10-8 unit in the area to check for a possible 306 grand theft auto, respond routine.",
+    "{lead} vehicle alarm triggered on {what}, last seen near {loc}.{rd} Any 10-8 unit in the vicinity to investigate, routine.",
+    "{lead} security firm vehicle alarm on {what}, closest street {loc}.{rd} Check the area for a possible 306 vehicle theft, respond routine.",
 ]
 
 
@@ -2213,10 +2789,20 @@ def build_alarm_dispatch(
     priority: bool = False,
     nearby_units: list[str] | None = None,
     division: str | None = None,
+    assignment: dict | None = None,
 ) -> str:
+    aid = _active_agency_id()
     k = (kind or "property").strip().lower()
     loc = _spoken_location(location)
-    lead = _division_opening(loc, division=division, is_update=False)
+    assign_mode = (assignment or {}).get("mode") if isinstance(assignment, dict) else None
+    assign_unit = (assignment or {}).get("unit") if isinstance(assignment, dict) else None
+    assign_area = (assignment or {}).get("area") if isinstance(assignment, dict) else division
+    if assign_mode == "direct" and assign_unit:
+        lead = f"{assign_unit},"
+    elif assign_mode == "open_division" and assign_area:
+        lead = f"Any 10-8 {assign_area} unit," if aid == "lssd" else f"Any available {assign_area} unit,"
+    else:
+        lead = _division_opening(loc, division=assign_area, is_update=False)
     rd_str = ""
     if loc:
         try:
@@ -2230,43 +2816,53 @@ def build_alarm_dispatch(
         clean_model = format_vehicle_name(model) if model else None
         what = ("a " + clean_model.strip()) if clean_model else "a vehicle"
         if not spoken_loc:
+            resp = "respond routine." if aid == "lssd" else "Code 2."
             return (
                 f"{lead} be advised, security firm reports a vehicle alarm activation on "
                 + what
-                + ", location unconfirmed, refer to CAD, Code 2."
+                + f", location unconfirmed, refer to CAD, {resp}"
             )
-        msg = random.choice(_VEHICLE_ALARM_CALLS).format(lead=lead, what=what, loc=spoken_loc, rd=rd_str)
-        if nearby_units:
+        veh_pool = _VEHICLE_ALARM_CALLS_LSSD if aid == "lssd" else _VEHICLE_ALARM_CALLS_LSPD
+        msg = random.choice(veh_pool).format(lead=lead, what=what, loc=spoken_loc, rd=rd_str)
+        if nearby_units and assign_mode != "direct":
             spoken_u = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
             if spoken_u:
                 msg += " " + unit_area_line(spoken_u, False)
-        return msg
+        return strip_ten_codes(msg) if aid == "lspd" else msg
 
     is_hot = bool(priority) or (k in _PRIORITY_ALARM_KINDS)
     if not spoken_loc:
-        code = "Code 3 emergency" if is_hot else "Code 2"
+        code = "Code 3 emergency" if is_hot else ("routine" if aid == "lssd" else "Code 2")
         return f"{lead} {k} alarm activation, location unconfirmed, refer to CAD. Respond {code}."
     if is_hot:
         msg = random.choice(_ALARM_PRIORITY_CALLS).format(lead=lead, kind=k, loc=spoken_loc, rd=rd_str)
         if k == "fire":
             msg += " Requesting Fire and rescue ambulance."
-        return msg
-    msg = random.choice(_ALARM_CALLS).format(lead=lead, kind=k, loc=spoken_loc, rd=rd_str)
-    if nearby_units:
+        return strip_ten_codes(msg) if aid == "lspd" else msg
+    alm_pool = _ALARM_CALLS_LSSD if aid == "lssd" else _ALARM_CALLS_LSPD
+    msg = random.choice(alm_pool).format(lead=lead, kind=k, loc=spoken_loc, rd=rd_str)
+    if nearby_units and assign_mode != "direct":
         spoken_u = ", ".join(phonetic_callsign(u) for u in nearby_units[:2] if u)
         if spoken_u:
             msg += " " + unit_area_line(spoken_u, False)
-    return msg
+    return strip_ten_codes(msg) if aid == "lspd" else msg
 
 
 def unit_area_line(units: str, high_risk: bool) -> str:
     if not units:
         return ""
+    is_lssd = _active_agency_id() == "lssd"
     if high_risk:
         options = [
             f"{units}, this is in your area, respond Code 3 and use caution.",
             f"{units}, you are closest, roll Code 3, suspect may be armed.",
             f"{units}, priority call in your area, respond emergency and identify.",
+        ]
+    elif is_lssd:
+        options = [
+            f"{units}, the call for service is in your area, handle when 10-8.",
+            f"{units}, this is in your area, respond routine and advise.",
+            f"{units}, you are nearby, handle routine when 10-8.",
         ]
     else:
         options = [

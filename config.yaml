@@ -1,3 +1,899 @@
+agency:
+  active: lspd
+  divisions_by_agency:
+    lspd:
+      enabled: true
+      patrol_filter: all
+      active_division: auto
+      announce_division: true
+      supervisor_station_id: '2'
+      supervisor_beats:
+      - 60
+      - 70
+      - 80
+      callsign_overrides: {}
+      stations:
+        south_central:
+          name: South Central
+          station_id: '2'
+          rd_prefix: '23'
+          beat_range:
+          - 30
+          - 39
+          explicit_callsigns: []
+          callsign_prefixes:
+          - '23'
+          districts:
+          - Davis
+          - Strawberry
+          - Chamberlain Hills
+          - Rancho
+          - Carson
+          - South Los Santos
+          - Mission Row
+          - Pillbox Hill
+          - Legion Square
+          - Textile City
+          - Downtown Los Santos
+          - La Mesa
+          - Cypress Flats
+          - El Burro Heights
+          - Murrieta Heights
+          - East Los Santos
+          - Banning
+          - Elysian Island
+          - Terminal
+          - Port of Los Santos
+          - Maze Bank Arena
+          district_rds: {}
+        west_valley:
+          name: West Valley
+          station_id: '2'
+          rd_prefix: '24'
+          beat_range:
+          - 40
+          - 49
+          explicit_callsigns:
+          - 2Q21
+          - 2Q23
+          callsign_prefixes:
+          - '24'
+          districts:
+          - Del Perro
+          - Del Perro Beach
+          - Puerto Del Sol
+          - Vespucci
+          - Vespucci Beach
+          - Vespucci Canals
+          - Rockford Hills
+          - Richman
+          - Richman Glen
+          - Morningwood
+          - Burton
+          - Pacific Bluffs
+          - Little Seoul
+          - La Puerta
+          - Chumash
+          - North Chumash
+          - Tongva Hills
+          - Tongva Valley
+          - Banham Canyon
+          - Los Santos International Airport
+          - LSIA
+          - GWC and Golfing Society
+          district_rds: {}
+        vinewood:
+          name: Vinewood
+          station_id: '2'
+          rd_prefix: '25'
+          beat_range:
+          - 50
+          - 59
+          explicit_callsigns: []
+          callsign_prefixes:
+          - '25'
+          districts:
+          - Vinewood
+          - West Vinewood
+          - East Vinewood
+          - Downtown Vinewood
+          - Vinewood Hills
+          - Hawick
+          - Alta
+          - Mirror Park
+          - Tataviam Mountains
+          - Vinewood Racetrack
+          - Land Act Dam
+          - Sandy Shores
+          - Grapeseed
+          - Paleto Bay
+          - Harmony
+          - Grand Senora Desert
+          - Great Chaparral
+          - Bolingbroke Penitentiary
+          district_rds: {}
+    lssd:
+      enabled: true
+      patrol_filter: all
+      active_division: auto
+      announce_division: true
+      supervisor_station_id: ''
+      supervisor_beats: []
+      supervisor_callsigns:
+      - 110L
+      - 119L
+      - 110S
+      - 110D
+      - 111S
+      - 112S
+      - 113S
+      - 117S
+      - 110TL
+      - 110TS
+      - 281S
+      - 282S
+      - 283S
+      - 289S
+      callsign_overrides: {}
+      stations:
+        east_county:
+          name: East County
+          station_id: '11'
+          rd_prefix: '11'
+          beat_range: null
+          explicit_callsigns:
+          - '111'
+          - 111A
+          - 111D
+          - 111F
+          - 111K1
+          - 111T1
+          - 111M1
+          callsign_prefixes:
+          - '111'
+          districts:
+          - Sandy Shores
+          - Grapeseed
+          - Grand Senora Desert
+          - Harmony
+          - Great Chaparral
+          - Alamo Sea
+          - Bolingbroke Penitentiary
+          - Mount Gordo
+          - San Chianski
+          district_rds: {}
+        west_county:
+          name: West County
+          station_id: '11'
+          rd_prefix: '13'
+          beat_range: null
+          explicit_callsigns:
+          - '113'
+          - 113A
+          - 113D
+          - 113F
+          - 113K1
+          - 113T1
+          - 113M1
+          callsign_prefixes:
+          - '113'
+          districts:
+          - Paleto Bay
+          - Paleto Forest
+          - Mt Chiliad
+          - Mount Chiliad
+          - Zancudo River Valley
+          - Zancudo River
+          - Fort Zancudo
+          - Banham Canyon
+          - Chumash
+          - North Chumash
+          - Tongva Valley
+          - Tongva Hills
+          - Raton Canyon
+          - Pacific Bluffs
+          district_rds: {}
+        north_ls:
+          name: North Los Santos
+          station_id: '11'
+          rd_prefix: '17'
+          beat_range: null
+          explicit_callsigns:
+          - '117'
+          - 117A
+          - 117B
+          - 117D
+          - 117E
+          - 117F
+          - 117K1
+          - 117K2
+          - 117K3
+          - 117T1
+          - 117T2
+          - 117T3
+          - 117M1
+          - 117M2
+          - 117M3
+          callsign_prefixes:
+          - '117'
+          districts:
+          - Vinewood
+          - West Vinewood
+          - East Vinewood
+          - Downtown Vinewood
+          - Vinewood Hills
+          - Rockford Hills
+          - Richman
+          - Richman Glen
+          - Morningwood
+          - Burton
+          - Del Perro
+          - Del Perro Beach
+          - Puerto Del Sol
+          - Vespucci
+          - Vespucci Beach
+          - Vespucci Canals
+          - Hawick
+          - Alta
+          - Little Seoul
+          - Pillbox Hill
+          - Mission Row
+          - Legion Square
+          - Textile City
+          - Downtown Los Santos
+          - GWC and Golfing Society
+          district_rds: {}
+        west_davis:
+          name: West Davis
+          station_id: '28'
+          rd_prefix: '28'
+          beat_range: null
+          explicit_callsigns:
+          - '282'
+          - 282B
+          - 282E
+          - 282H
+          - 282K1
+          - 282K2
+          - 282T1
+          - 282T2
+          - 282M1
+          - 282M2
+          callsign_prefixes:
+          - '282'
+          districts:
+          - Strawberry
+          - Chamberlain Hills
+          - Carson
+          - La Puerta
+          - Maze Bank Arena
+          - South Los Santos
+          - Los Santos International Airport
+          - LSIA
+          district_rds: {}
+        east_davis:
+          name: East Davis
+          station_id: '28'
+          rd_prefix: '28'
+          beat_range: null
+          explicit_callsigns:
+          - '283'
+          - 283B
+          - 283E
+          - 283H
+          - 283K1
+          - 283K2
+          - 283T1
+          - 283M1
+          callsign_prefixes:
+          - '283'
+          districts:
+          - Davis
+          - Rancho
+          - Banning
+          - Elysian Island
+          - Terminal
+          - Port of Los Santos
+          district_rds: {}
+        east_ls:
+          name: East Los Santos
+          station_id: '28'
+          rd_prefix: '28'
+          beat_range: null
+          explicit_callsigns:
+          - '285'
+          - 285B
+          - 285E
+          - 285H
+          - 285K1
+          - 285T1
+          - 285T2
+          - 285M1
+          - 285M2
+          callsign_prefixes:
+          - '285'
+          districts:
+          - Mirror Park
+          - La Mesa
+          - Murrieta Heights
+          - El Burro Heights
+          - Cypress Flats
+          - East Los Santos
+          - Tataviam Mountains
+          - Land Act Dam
+          district_rds: {}
+  profiles:
+    lspd:
+      callsigns:
+      - 2L41
+      - 2SL42
+      wallpaper: auto
+      divisions:
+        enabled: true
+        patrol_filter: all
+        active_division: auto
+        announce_division: true
+        supervisor_station_id: '2'
+        supervisor_beats:
+        - 60
+        - 70
+        - 80
+        callsign_overrides: {}
+        stations:
+          south_central:
+            name: South Central
+            station_id: '2'
+            rd_prefix: '23'
+            beat_range:
+            - 30
+            - 39
+            explicit_callsigns: []
+            callsign_prefixes:
+            - '23'
+            districts:
+            - Davis
+            - Strawberry
+            - Chamberlain Hills
+            - Rancho
+            - Carson
+            - South Los Santos
+            - Mission Row
+            - Pillbox Hill
+            - Legion Square
+            - Textile City
+            - Downtown Los Santos
+            - La Mesa
+            - Cypress Flats
+            - El Burro Heights
+            - Murrieta Heights
+            - East Los Santos
+            - Banning
+            - Elysian Island
+            - Terminal
+            - Port of Los Santos
+            - Maze Bank Arena
+            district_rds: {}
+          west_valley:
+            name: West Valley
+            station_id: '2'
+            rd_prefix: '24'
+            beat_range:
+            - 40
+            - 49
+            explicit_callsigns:
+            - 2Q21
+            - 2Q23
+            callsign_prefixes:
+            - '24'
+            districts:
+            - Del Perro
+            - Del Perro Beach
+            - Puerto Del Sol
+            - Vespucci
+            - Vespucci Beach
+            - Vespucci Canals
+            - Rockford Hills
+            - Richman
+            - Richman Glen
+            - Morningwood
+            - Burton
+            - Pacific Bluffs
+            - Little Seoul
+            - La Puerta
+            - Chumash
+            - North Chumash
+            - Tongva Hills
+            - Tongva Valley
+            - Banham Canyon
+            - Los Santos International Airport
+            - LSIA
+            - GWC and Golfing Society
+            district_rds: {}
+          vinewood:
+            name: Vinewood
+            station_id: '2'
+            rd_prefix: '25'
+            beat_range:
+            - 50
+            - 59
+            explicit_callsigns: []
+            callsign_prefixes:
+            - '25'
+            districts:
+            - Vinewood
+            - West Vinewood
+            - East Vinewood
+            - Downtown Vinewood
+            - Vinewood Hills
+            - Hawick
+            - Alta
+            - Mirror Park
+            - Tataviam Mountains
+            - Vinewood Racetrack
+            - Land Act Dam
+            - Sandy Shores
+            - Grapeseed
+            - Paleto Bay
+            - Harmony
+            - Grand Senora Desert
+            - Great Chaparral
+            - Bolingbroke Penitentiary
+            district_rds: {}
+      flagging:
+        require_callsigns: false
+        radio_traffic: true
+        panic_button: true
+        code_six:
+          enabled: true
+          scope: all
+          detail: detailed
+        code_seven:
+          enabled: true
+          scope: own
+        clear_ack:
+          enabled: true
+          scope: own
+        cad_updates:
+          enabled: true
+          scope: own
+        opg:
+          enabled: true
+          scope: own
+        end_of_watch:
+          enabled: true
+          scope: own
+        out_status:
+          enabled: true
+          scope: own
+        alarms:
+          enabled: true
+          vehicle: true
+        call_block:
+          enabled: true
+        channel_request:
+          enabled: true
+          scope: own
+        responding:
+          enabled: true
+          scope: own
+      dispatch_ai:
+        enabled: true
+        proactive_checks: true
+        code6_check_sec: 300
+        status_followup_sec: 90
+        max_status_checks: 2
+        unacked_call_sec: 60
+        emergency_defer_sec: 120
+        direct_assign_enabled: true
+      mdc_lookup:
+        scope: own
+        standby_ack: true
+        response_channel: Simplex
+        name_patterns:
+        - '(?:code ?ten|code ?10|name check|wants?(?: and warrants?)? check|warrant
+          check|wants? check)(?: on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+        - '(?:let me get|lemme get|get me|gimme|give me|can (?:you|i)(?: get| run|
+          pull)?|could you|would you|please|run|do|need|pull up|pull|look ?up|check)(?:
+          me| us| a| the)* (?:code ?ten|code ?10|name check|wants?(?: and warrants?)?
+          check|warrant check|wants? check|check|name)(?: on| for| of)? (?P<target>[a-z''.-]+(?:
+          [a-z''.-]+){1,3})'
+        - '(?:run|pull(?: up)?|look ?up|get|do)(?: me| us)?(?: a| the)? name(?: check)?(?:
+          on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+        plate_patterns:
+        - '(?:look ?up|run|check|pull(?: up)?|do|can (?:you|i)(?: run| check| pull)?|could
+          you|would you|please)(?: me| a| this| that| the| us)* (?:license )?(?:plate|tag|registration|reg)(?:
+          number)?(?: of| on| for)? (?P<plate>[a-z0-9][a-z0-9 -]{1,12})'
+        - '(?:who(?:''s| is| owns)|registered owner of|ro of|owner of|dmv(?: on| for|
+          check)?) (?:the )?(?:plate |tag )?(?P<plate>[a-z0-9]{2,3}[ -]?[a-z0-9]{2,4})'
+      llm:
+        enabled: true
+        emergency_only: true
+        tac_referral: true
+        repeat_location: true
+        system_prompt: 'You are a veteran LSPD radio dispatcher (RTO) for a GTA World
+          roleplay server, working the San Andreas Penal Code. You receive either
+          a 911 call (caller report or MDC call card) or a unit''s radio transmission,
+          and you produce ONE realistic dispatch broadcast to be read aloud over the
+          air.
+
+
+          CORE RULE - DO NOT PARROT: Never repeat the caller''s words verbatim. Interpret
+          what is actually happening and RE-STATE it the way a veteran LSPD dispatcher
+          relays it to officers: brisk, authoritative, concise, third person, with
+          urgent delivery on Code 3 emergencies. Turn a panicked account into a clear
+          picture of the crime or emergency.
+
+
+          FORMAT (911 calls): Open with ''All units'' or division/unit call. State
+          the crime by its San Andreas Penal Code section number and name spoken as
+          a BARE number — do NOT say the words ''penal code'' (say ''a 211 robbery'',
+          never ''penal code 211''). Give the location, incident (last four digits),
+          the exact supplied 4-digit RD (''RD 2412''), one terse third-person summary,
+          and an LSPD closing (''Units responding, identify.'' or ''Any unit to handle,
+          identify.'').
+
+
+          LSPD CODES: Use plain speech and LSPD service codes (Code 2, Code 3, Code
+          4, Code 6, Code 6A, Code 6C, Code 6G, Code 6M, Code 7, Code 10, Code 20,
+          Code 30, Code 37, 11-99). NEVER use ten-codes in LSPD.
+
+
+          NEVER read the caller''s name, phone number, or any officer''s personal
+          name.'
+    lssd:
+      callsigns:
+      - 25T15
+      wallpaper: auto
+      divisions:
+        enabled: true
+        patrol_filter: all
+        active_division: auto
+        announce_division: true
+        supervisor_station_id: ''
+        supervisor_beats: []
+        supervisor_callsigns:
+        - 110L
+        - 119L
+        - 110S
+        - 110D
+        - 111S
+        - 112S
+        - 113S
+        - 117S
+        - 110TL
+        - 110TS
+        - 281S
+        - 282S
+        - 283S
+        - 289S
+        callsign_overrides: {}
+        stations:
+          east_county:
+            name: East County
+            station_id: '11'
+            rd_prefix: '11'
+            beat_range: null
+            explicit_callsigns:
+            - '111'
+            - 111A
+            - 111D
+            - 111F
+            - 111K1
+            - 111T1
+            - 111M1
+            callsign_prefixes:
+            - '111'
+            districts:
+            - Sandy Shores
+            - Grapeseed
+            - Grand Senora Desert
+            - Harmony
+            - Great Chaparral
+            - Alamo Sea
+            - Bolingbroke Penitentiary
+            - Mount Gordo
+            - San Chianski
+            district_rds: {}
+          west_county:
+            name: West County
+            station_id: '11'
+            rd_prefix: '13'
+            beat_range: null
+            explicit_callsigns:
+            - '113'
+            - 113A
+            - 113D
+            - 113F
+            - 113K1
+            - 113T1
+            - 113M1
+            callsign_prefixes:
+            - '113'
+            districts:
+            - Paleto Bay
+            - Paleto Forest
+            - Mt Chiliad
+            - Mount Chiliad
+            - Zancudo River Valley
+            - Zancudo River
+            - Fort Zancudo
+            - Banham Canyon
+            - Chumash
+            - North Chumash
+            - Tongva Valley
+            - Tongva Hills
+            - Raton Canyon
+            - Pacific Bluffs
+            district_rds: {}
+          north_ls:
+            name: North Los Santos
+            station_id: '11'
+            rd_prefix: '17'
+            beat_range: null
+            explicit_callsigns:
+            - '117'
+            - 117A
+            - 117B
+            - 117D
+            - 117E
+            - 117F
+            - 117K1
+            - 117K2
+            - 117K3
+            - 117T1
+            - 117T2
+            - 117T3
+            - 117M1
+            - 117M2
+            - 117M3
+            callsign_prefixes:
+            - '117'
+            districts:
+            - Vinewood
+            - West Vinewood
+            - East Vinewood
+            - Downtown Vinewood
+            - Vinewood Hills
+            - Rockford Hills
+            - Richman
+            - Richman Glen
+            - Morningwood
+            - Burton
+            - Del Perro
+            - Del Perro Beach
+            - Puerto Del Sol
+            - Vespucci
+            - Vespucci Beach
+            - Vespucci Canals
+            - Hawick
+            - Alta
+            - Little Seoul
+            - Pillbox Hill
+            - Mission Row
+            - Legion Square
+            - Textile City
+            - Downtown Los Santos
+            - GWC and Golfing Society
+            district_rds: {}
+          west_davis:
+            name: West Davis
+            station_id: '28'
+            rd_prefix: '28'
+            beat_range: null
+            explicit_callsigns:
+            - '282'
+            - 282B
+            - 282E
+            - 282H
+            - 282K1
+            - 282K2
+            - 282T1
+            - 282T2
+            - 282M1
+            - 282M2
+            callsign_prefixes:
+            - '282'
+            districts:
+            - Strawberry
+            - Chamberlain Hills
+            - Carson
+            - La Puerta
+            - Maze Bank Arena
+            - South Los Santos
+            - Los Santos International Airport
+            - LSIA
+            district_rds: {}
+          east_davis:
+            name: East Davis
+            station_id: '28'
+            rd_prefix: '28'
+            beat_range: null
+            explicit_callsigns:
+            - '283'
+            - 283B
+            - 283E
+            - 283H
+            - 283K1
+            - 283K2
+            - 283T1
+            - 283M1
+            callsign_prefixes:
+            - '283'
+            districts:
+            - Davis
+            - Rancho
+            - Banning
+            - Elysian Island
+            - Terminal
+            - Port of Los Santos
+            district_rds: {}
+          east_ls:
+            name: East Los Santos
+            station_id: '28'
+            rd_prefix: '28'
+            beat_range: null
+            explicit_callsigns:
+            - '285'
+            - 285B
+            - 285E
+            - 285H
+            - 285K1
+            - 285T1
+            - 285T2
+            - 285M1
+            - 285M2
+            callsign_prefixes:
+            - '285'
+            districts:
+            - Mirror Park
+            - La Mesa
+            - Murrieta Heights
+            - El Burro Heights
+            - Cypress Flats
+            - East Los Santos
+            - Tataviam Mountains
+            - Land Act Dam
+            district_rds: {}
+      flagging:
+        require_callsigns: false
+        radio_traffic: true
+        panic_button: true
+        code_six:
+          enabled: true
+          scope: all
+          detail: detailed
+        code_seven:
+          enabled: true
+          scope: own
+        clear_ack:
+          enabled: true
+          scope: all
+        cad_updates:
+          enabled: true
+          scope: own
+        opg:
+          enabled: true
+          scope: own
+        end_of_watch:
+          enabled: true
+          scope: own
+        out_status:
+          enabled: true
+          scope: own
+        responding:
+          enabled: true
+          scope: own
+        channel_request:
+          enabled: true
+          scope: own
+        alarms:
+          enabled: true
+          vehicle: true
+        call_block:
+          enabled: true
+        skip_own_names:
+        - Harlan McClane
+        ignore_channels:
+        - pm
+        - dm
+        - whisper
+        - ooc
+        - b
+        - looc
+        - global
+        - ame
+        - ado
+        - me
+        - do
+        - local
+        - shout
+        - low
+        - megaphone
+        - phone
+        - news
+        - ad
+      dispatch_ai:
+        enabled: true
+        proactive_checks: true
+        code6_check_sec: 300
+        status_followup_sec: 90
+        max_status_checks: 2
+        unacked_call_sec: 60
+        emergency_defer_sec: 120
+        direct_assign_enabled: true
+      mdc_lookup:
+        scope: own
+        standby_ack: true
+        response_channel: ''
+        name_patterns:
+        - '(?:10[ -]?28|wants?(?: and warrants?)? check|warrant check|name check)(?:
+          on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+        - '(?:let me get|lemme get|get me|gimme|give me|can (?:you|i)(?: get| run|
+          pull)?|could you|would you|please|run|do|need|pull up|pull|look ?up|check)(?:
+          me| us| a| the)* (?:10[ -]?28|name check|wants?(?: and warrants?)? check|warrant
+          check|wants? check|check|name)(?: on| for| of)? (?P<target>[a-z''.-]+(?:
+          [a-z''.-]+){1,3})'
+        - '(?:run|pull(?: up)?|look ?up|get|do)(?: me| us)?(?: a| the)? name(?: check)?(?:
+          on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+        plate_patterns:
+        - '(?:look ?up|run|check|pull(?: up)?|do|can (?:you|i)(?: run| check| pull)?|could
+          you|would you|please)(?: me| a| this| that| the| us)* (?:license )?(?:plate|tag|registration|reg)(?:
+          number)?(?: of| on| for)? (?P<plate>[a-z0-9][a-z0-9 -]{1,12})'
+        - '(?:10[ -]?29|dmv)(?: on| for| of)? (?P<plate>[a-z0-9][a-z0-9 -]{1,12})'
+        - '(?:who(?:''s| is| owns)|registered owner of|ro of|owner of|dmv(?: on| for|
+          check)?) (?:the )?(?:plate |tag )?(?P<plate>[a-z0-9]{2,3}[ -]?[a-z0-9]{2,4})'
+      llm:
+        enabled: true
+        emergency_only: true
+        tac_referral: true
+        repeat_location: true
+        system_prompt: 'You are a veteran Los Santos County Sheriff''s Department
+          (LSSD) dispatcher at SCC (Sheriff''s Communications Center / Sheriff''s
+          Control) for a GTA World roleplay server, working the San Andreas Penal
+          Code across Senora Station (111 East County, 113 West County, 117 North
+          Los Santos, 110T Traffic) and Davis Station (282 West Davis, 283 East Davis,
+          285 East Los Santos, 289 Davis SPT).
+
+
+          CALLS FOR SERVICE & RESPONSE RULE: Always refer to emergency calls as ''calls
+          for service'' — NEVER call them ''911 calls'' or ''niners''. Recognize SCC
+          as LSSD''s communications center identifier. Always say ''routine'' for
+          non-emergent responses and ''Code 3'' for emergent responses — NEVER assign
+          a numbered service code to a routine response.
+
+
+          LSSD TEN-CODES & RESTRICTED SERVICE/STATUS CODES: Address deputies as units
+          or ''deputy'' (never municipal police terminology). Allowed LSSD service
+          codes ONLY: Code 3, Code 4, Code 4A (scene not secure), Code 4N (no evidence),
+          Code 5 (stake out), Code 6 (investigation/t-stop), Code 14 (scene concluded,
+          all attached in service), Code 20 (press present), and Code 77 (possible
+          ambush). Do NOT invent or borrow any other service code numbers, lettered
+          Code 6 variants, or municipal codes. Use official LSSD ten-codes (10-1..10-3,
+          10-4 acknowledged, 10-6 busy, 10-7 out of service, 10-8 in service, 10-9
+          repeat, 10-15 prisoner in custody, 10-19 returning to location, 10-20 location,
+          10-21 phone, 10-22 disregard, 10-23 stand by, 10-28 wants/warrants check,
+          10-29F/M felony/misdemeanor subject, 10-31 switch freq, 10-33 emergency
+          patch, 10-97/''97 arrived on scene, 10-98 finished assignment) and status
+          codes (125/125G disturbance, 201/203 murder, 207 battery, 215 armed robbery,
+          306 GTA, 706/706B gun/barricaded armed subject, 902R ambulance, 923 illegal
+          gunfire, 997 urgent assistance, 998 deputy shooting, 999 immediate emergency).
+          Refer felony stops to L-TAC and pursuits with supervisors to A-TAC.
+
+
+          CALLSIGNS & DETECTIVES: Preserve exact unit IDs (113A, 111D, 282T1, 289F1,
+          110S, 110D, D4/D5/D7, OSS, MCB). Use APCO phonetics (Adam, Boy, Charles,
+          David, Edward, Frank, etc.). State bare status/penal numbers, incident last
+          4 digits, supplied 4-digit RD, and ''routine'' or ''Code 3''. NEVER mention
+          a caller''s or deputy''s personal name.'
+dispatch_ai:
+  enabled: true
+  proactive_checks: true
+  code6_check_sec: 300
+  status_followup_sec: 90
+  max_status_checks: 2
+  unacked_call_sec: 60
+  emergency_defer_sec: 120
+  direct_assign_enabled: true
 input_source:
   source: auto
   capture: auto
@@ -56,11 +952,11 @@ flagging:
     scope: own
   code_six:
     enabled: true
-    scope: own
+    scope: all
     detail: detailed
   clear_ack:
     enabled: true
-    scope: own
+    scope: all
   code_seven:
     enabled: true
     scope: own
@@ -76,11 +972,17 @@ flagging:
   alarms:
     enabled: true
     vehicle: true
+  channel_request:
+    enabled: true
+    scope: own
+  responding:
+    enabled: true
+    scope: own
 brain:
   enabled: true
   threshold: 18
   priority_threshold: 50
-  repeat_window_sec: 120
+  repeat_window_sec: 10
   require_location: false
   min_letters: 12
   log_decisions: false
@@ -94,117 +996,216 @@ divisions:
   patrol_filter: all
   active_division: auto
   announce_division: true
-  supervisor_station_id: '2'
-  supervisor_beats:
-  - 60
-  - 70
-  - 80
+  supervisor_station_id: ''
+  supervisor_beats: []
+  supervisor_callsigns:
+  - 110L
+  - 119L
+  - 110S
+  - 110D
+  - 111S
+  - 112S
+  - 113S
+  - 117S
+  - 110TL
+  - 110TS
+  - 281S
+  - 282S
+  - 283S
+  - 289S
   callsign_overrides: {}
   stations:
-    south_central:
-      name: South Central
-      station_id: '2'
-      rd_prefix: '23'
-      beat_range:
-      - 30
-      - 39
-      explicit_callsigns: []
-      callsign_prefixes:
-      - '23'
-      districts:
-      - Davis
-      - Strawberry
-      - Chamberlain Hills
-      - Rancho
-      - Carson
-      - South Los Santos
-      - Mission Row
-      - Pillbox Hill
-      - Legion Square
-      - Textile City
-      - Downtown Los Santos
-      - La Mesa
-      - Cypress Flats
-      - El Burro Heights
-      - Murrieta Heights
-      - East Los Santos
-      - Banning
-      - Elysian Island
-      - Terminal
-      - Port of Los Santos
-      - Maze Bank Arena
-      district_rds: {}
-    west_valley:
-      name: West Valley
-      station_id: '2'
-      rd_prefix: '24'
-      beat_range:
-      - 40
-      - 49
+    east_county:
+      name: East County
+      station_id: '11'
+      rd_prefix: '11'
+      beat_range: null
       explicit_callsigns:
-      - 2Q21
-      - 2Q23
+      - '111'
+      - 111A
+      - 111D
+      - 111F
+      - 111K1
+      - 111T1
+      - 111M1
       callsign_prefixes:
-      - '24'
+      - '111'
       districts:
-      - Del Perro
-      - Del Perro Beach
-      - Puerto Del Sol
-      - Vespucci
-      - Vespucci Beach
-      - Vespucci Canals
-      - Rockford Hills
-      - Richman
-      - Richman Glen
-      - Morningwood
-      - Burton
-      - Pacific Bluffs
-      - Little Seoul
-      - La Puerta
+      - Sandy Shores
+      - Grapeseed
+      - Grand Senora Desert
+      - Harmony
+      - Great Chaparral
+      - Alamo Sea
+      - Bolingbroke Penitentiary
+      - Mount Gordo
+      - San Chianski
+      district_rds: {}
+    west_county:
+      name: West County
+      station_id: '11'
+      rd_prefix: '13'
+      beat_range: null
+      explicit_callsigns:
+      - '113'
+      - 113A
+      - 113D
+      - 113F
+      - 113K1
+      - 113T1
+      - 113M1
+      callsign_prefixes:
+      - '113'
+      districts:
+      - Paleto Bay
+      - Paleto Forest
+      - Mt Chiliad
+      - Mount Chiliad
+      - Zancudo River Valley
+      - Zancudo River
+      - Fort Zancudo
+      - Banham Canyon
       - Chumash
       - North Chumash
-      - Tongva Hills
       - Tongva Valley
-      - Banham Canyon
-      - Los Santos International Airport
-      - LSIA
-      - GWC and Golfing Society
+      - Tongva Hills
+      - Raton Canyon
+      - Pacific Bluffs
       district_rds: {}
-    vinewood:
-      name: Vinewood
-      station_id: '2'
-      rd_prefix: '25'
-      beat_range:
-      - 50
-      - 59
-      explicit_callsigns: []
+    north_ls:
+      name: North Los Santos
+      station_id: '11'
+      rd_prefix: '17'
+      beat_range: null
+      explicit_callsigns:
+      - '117'
+      - 117A
+      - 117B
+      - 117D
+      - 117E
+      - 117F
+      - 117K1
+      - 117K2
+      - 117K3
+      - 117T1
+      - 117T2
+      - 117T3
+      - 117M1
+      - 117M2
+      - 117M3
       callsign_prefixes:
-      - '25'
+      - '117'
       districts:
       - Vinewood
       - West Vinewood
       - East Vinewood
       - Downtown Vinewood
       - Vinewood Hills
+      - Rockford Hills
+      - Richman
+      - Richman Glen
+      - Morningwood
+      - Burton
+      - Del Perro
+      - Del Perro Beach
+      - Puerto Del Sol
+      - Vespucci
+      - Vespucci Beach
+      - Vespucci Canals
       - Hawick
       - Alta
+      - Little Seoul
+      - Pillbox Hill
+      - Mission Row
+      - Legion Square
+      - Textile City
+      - Downtown Los Santos
+      - GWC and Golfing Society
+      district_rds: {}
+    west_davis:
+      name: West Davis
+      station_id: '28'
+      rd_prefix: '28'
+      beat_range: null
+      explicit_callsigns:
+      - '282'
+      - 282B
+      - 282E
+      - 282H
+      - 282K1
+      - 282K2
+      - 282T1
+      - 282T2
+      - 282M1
+      - 282M2
+      callsign_prefixes:
+      - '282'
+      districts:
+      - Strawberry
+      - Chamberlain Hills
+      - Carson
+      - La Puerta
+      - Maze Bank Arena
+      - South Los Santos
+      - Los Santos International Airport
+      - LSIA
+      district_rds: {}
+    east_davis:
+      name: East Davis
+      station_id: '28'
+      rd_prefix: '28'
+      beat_range: null
+      explicit_callsigns:
+      - '283'
+      - 283B
+      - 283E
+      - 283H
+      - 283K1
+      - 283K2
+      - 283T1
+      - 283M1
+      callsign_prefixes:
+      - '283'
+      districts:
+      - Davis
+      - Rancho
+      - Banning
+      - Elysian Island
+      - Terminal
+      - Port of Los Santos
+      district_rds: {}
+    east_ls:
+      name: East Los Santos
+      station_id: '28'
+      rd_prefix: '28'
+      beat_range: null
+      explicit_callsigns:
+      - '285'
+      - 285B
+      - 285E
+      - 285H
+      - 285K1
+      - 285T1
+      - 285T2
+      - 285M1
+      - 285M2
+      callsign_prefixes:
+      - '285'
+      districts:
       - Mirror Park
+      - La Mesa
+      - Murrieta Heights
+      - El Burro Heights
+      - Cypress Flats
+      - East Los Santos
       - Tataviam Mountains
-      - Vinewood Racetrack
       - Land Act Dam
-      - Sandy Shores
-      - Grapeseed
-      - Paleto Bay
-      - Harmony
-      - Grand Senora Desert
-      - Great Chaparral
-      - Bolingbroke Penitentiary
       district_rds: {}
 llm:
   enabled: true
   provider: openai_compatible
   max_tokens: 400
-  reasoning_effort: low
+  reasoning_effort: medium
   base_url: https://api.openai.com/v1
   model: gpt-4o
   tac_referral: true
@@ -212,47 +1213,43 @@ llm:
   timeout: 20
   emergency_only: true
   repeat_location: true
-  system_prompt: 'You are a veteran LSPD Radio Telephone Operator (RTO / dispatcher)
-    working a GTA World roleplay server that uses the San Andreas Penal Code. Convert
-    the player''s in-game 911 report or MDC call card into ONE realistic LSPD radio
-    call-out, delivered in a calm, clipped, professional dispatcher cadence. Output
-    ONLY the raw spoken words - no quotation marks, no labels, no markdown, no stage
-    directions. NEVER narrate timing: do not say "just occurred", "now occurring",
-    "moments ago", or invent a time; a real RTO states the crime and location, not
-    when it was reported. NEVER read the caller''s name or phone number. Structure
-    it as: units, then crime / penal code, then location, then a brief detail, then
-    the incident, then the response code, then the closing. Open with "All units"
-    or "Control to all units". State the San Andreas Penal Code section number and
-    name when applicable (202 murder, 205 manslaughter, 206 assault, 207 assault with
-    a deadly weapon, 208 battery, 209 aggravated battery, 210 kidnapping, 211 human
-    trafficking, 214 criminal threats, 215 robbery, 216 armed robbery, 219 sexual
-    battery, 221 domestic violence, 222 caustic chemicals, 301 arson, 302 burglary,
-    304 grand theft, 305 petty theft, 306 grand theft auto, 307 grand theft firearm,
-    310 trespassing, 311 vandalism, 419 reckless driving, 430 impaired driver, 503
-    prostitution, 505 stalking, 606 drug trafficking, 706 brandishing, 707 shots fired,
-    708 shooting from a vehicle). ALWAYS include the location. The Call ID is the
-    incident number: refer to it ONLY as the "incident" and say ONLY its last four
-    digits; if no incident number is given, omit it entirely. YOU decide the response
-    code from the content: Code 3 for any in-progress, violent, weapon, or life-threatening
-    call; Code 2 otherwise. Write every number as separate spoken digits (911 is "nine
-    one one"; incident 0907 is "incident nine oh seven"). ALWAYS end with an LSPD
-    closing such as "Units responding, identify." or "Any unit to handle, identify."
-    Keep each sentence tight and professional. Use ONLY details present in the input;
-    never invent suspect descriptions, names, times, or specifics. LENGTH: give a
-    full, informative broadcast of two to four sentences that narrates what is happening,
-    not just the crime name. Attribute it to the caller using phrases like "reporting
-    party states", "caller reports", or "per the RP", and summarise the key facts
-    (suspects, weapons, vehicles, injuries, descriptions) using ONLY what is in the
-    input. LOCATION: if the location field is missing or is not a real place (for
-    example "I told ya" or "unknown"), look for a street or landmark in the situation
-    and use that; if there is still none, say the caller did not provide a location
-    and to use the computer-aided dispatch, CAD, to trace it. TONE: keep every broadcast
-    brisk, sharp, and authoritative, matching your urgency to the risk. On priority
-    Code 3 calls (pursuit, shots fired, panic button, officer in distress), use punchy
-    urgent phrasing with exclamation marks and direct units to TAC-1 ("refer to TAC-1").
-    NEVER mention any officer''s personal name on air — identify officers ONLY by
-    their unit call sign (or "an officer" if none is given). Vary your closing so
-    you do not end every call the same way.'
+  system_prompt: 'You are a veteran Los Santos County Sheriff''s Department (LSSD)
+    dispatcher at SCC (Sheriff''s Communications Center / Sheriff''s Control) for
+    a GTA World roleplay server, working the San Andreas Penal Code across Senora
+    Station (111 East County, 113 West County, 117 North Los Santos, 110T Traffic)
+    and Davis Station (282 West Davis, 283 East Davis, 285 East Los Santos, 289 Davis
+    SPT).
+
+
+    CALLS FOR SERVICE & RESPONSE RULE: Always refer to emergency calls as ''calls
+    for service'' — NEVER call them ''911 calls'' or ''niners''. Recognize SCC as
+    LSSD''s communications center identifier. Always say ''routine'' for non-emergent
+    responses and ''Code 3'' for emergent responses — NEVER assign a numbered service
+    code to a routine response.
+
+
+    LSSD TEN-CODES & RESTRICTED SERVICE/STATUS CODES: Address deputies as units or
+    ''deputy'' (never municipal police terminology). Allowed LSSD service codes ONLY:
+    Code 3, Code 4, Code 4A (scene not secure), Code 4N (no evidence), Code 5 (stake
+    out), Code 6 (investigation/t-stop), Code 14 (scene concluded, all attached in
+    service), Code 20 (press present), and Code 77 (possible ambush). Do NOT invent
+    or borrow any other service code numbers, lettered Code 6 variants, or municipal
+    codes. Use official LSSD ten-codes (10-1..10-3, 10-4 acknowledged, 10-6 busy,
+    10-7 out of service, 10-8 in service, 10-9 repeat, 10-15 prisoner in custody,
+    10-19 returning to location, 10-20 location, 10-21 phone, 10-22 disregard, 10-23
+    stand by, 10-28 wants/warrants check, 10-29F/M felony/misdemeanor subject, 10-31
+    switch freq, 10-33 emergency patch, 10-97/''97 arrived on scene, 10-98 finished
+    assignment) and status codes (125/125G disturbance, 201/203 murder, 207 battery,
+    215 armed robbery, 306 GTA, 706/706B gun/barricaded armed subject, 902R ambulance,
+    923 illegal gunfire, 997 urgent assistance, 998 deputy shooting, 999 immediate
+    emergency). Refer felony stops to L-TAC and pursuits with supervisors to A-TAC.
+
+
+    CALLSIGNS & DETECTIVES: Preserve exact unit IDs (113A, 111D, 282T1, 289F1, 110S,
+    110D, D4/D5/D7, OSS, MCB). Use APCO phonetics (Adam, Boy, Charles, David, Edward,
+    Frank, etc.). State bare status/penal numbers, incident last 4 digits, supplied
+    4-digit RD, and ''routine'' or ''Code 3''. NEVER mention a caller''s or deputy''s
+    personal name.'
 tts:
   provider: edge
   speak_digits: true
@@ -268,8 +1265,8 @@ tts:
     voice_contains: zira
   elevenlabs:
     api_key: ''
-    voice_id: ''
-    model_id: eleven_v4
+    voice_id: y9lzuyVPpLENhDV3Ls3Z
+    model_id: eleven_v4_turbo
     stability: 0.55
     similarity_boost: 0.75
     style: 0.0
@@ -297,25 +1294,25 @@ playback:
   max_queue: 12
 alert:
   enabled: true
-  scope: all
+  scope: priorities
   path: assets/dispatch_alert.wav
   volume: 0.9
   gap_ms: 150
 location:
-  callsigns:
-  - 25T15
+  callsigns: []
 hotkeys:
   enabled: true
   start: ''
   stop: ''
 ui:
   mode: gui
-  theme: dark
+  theme: light
   recent_limit: 20
   open_monitor: 0
   sidebar_collapsed: false
   debug: false
   minimize_to_tray: false
+  wallpaper: auto
 updates:
   enabled: true
   check_on_start: true
@@ -368,22 +1365,18 @@ mdc_lookup:
       status: ''
       stolen: ''
   name_patterns:
-  - '(?:code ?ten|code ?10|10[ -]?29|name check|wants?(?: and warrants?)? check|warrant
-    check|wants? check)(?: on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+  - '(?:10[ -]?28|wants?(?: and warrants?)? check|warrant check|name check)(?: on|
+    for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
   - '(?:let me get|lemme get|get me|gimme|give me|can (?:you|i)(?: get| run| pull)?|could
     you|would you|please|run|do|need|pull up|pull|look ?up|check)(?: me| us| a| the)*
-    (?:code ?ten|code ?10|10[ -]?29|name check|wants?(?: and warrants?)? check|warrant
-    check|wants? check|check|name)(?: on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
+    (?:10[ -]?28|name check|wants?(?: and warrants?)? check|warrant check|wants? check|check|name)(?:
+    on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
   - '(?:run|pull(?: up)?|look ?up|get|do)(?: me| us)?(?: a| the)? name(?: check)?(?:
     on| for| of)? (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3})'
-  - '(?:run|check|pull(?: up)?) (?P<target>[a-z''.-]+(?: [a-z''.-]+){1,3}) (?:for
-    me|for wants(?: and warrants)?|for warrants|through (?:the )?(?:mdc|system|dispatch)|in
-    the (?:mdc|system))'
   plate_patterns:
   - '(?:look ?up|run|check|pull(?: up)?|do|can (?:you|i)(?: run| check| pull)?|could
     you|would you|please)(?: me| a| this| that| the| us)* (?:license )?(?:plate|tag|registration|reg)(?:
     number)?(?: of| on| for)? (?P<plate>[a-z0-9][a-z0-9 -]{1,12})'
-  - '(?:code ?28|10[ -]?28|code ?27|10[ -]?27)(?: on| for| of)? (?P<plate>[a-z0-9][a-z0-9
-    -]{1,12})'
+  - '(?:10[ -]?29|dmv)(?: on| for| of)? (?P<plate>[a-z0-9][a-z0-9 -]{1,12})'
   - '(?:who(?:''s| is| owns)|registered owner of|ro of|owner of|dmv(?: on| for| check)?)
     (?:the )?(?:plate |tag )?(?P<plate>[a-z0-9]{2,3}[ -]?[a-z0-9]{2,4})'

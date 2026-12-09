@@ -60,19 +60,20 @@ _REQUEST_ADDITIONAL = re.compile(
 _INCIDENTS: list[tuple[str, str, int, bool, re.Pattern]] = [
     ("officer", "officer needs help", 60, True, re.compile(
         r"officer (?:down|needs? (?:help|assistance)|in (?:distress|trouble))|"
-        r"\b11[-\s]?99\b|\b998\b|\b999\b|shots fired at (?:police|officers?)",
+        r"deputy (?:down|needs? (?:help|assistance)|requires? (?:urgent |immediate )?(?:help|assistance)|in (?:distress|trouble))|"
+        r"\b11[-\s]?99\b|\b997\b|\b998\b|\b999\b|\b10[-\s]?33\b|shots fired at (?:police|officers?|deputies|deputy)",
         _I)),
     ("shooting", "shots fired", 52, True, re.compile(
         r"shots? fired|shooting in progress|\bactive shooter\b|"
         r"(?:some\s?one|someone|suspect)(?:'s| is| was)? shooting|"
-        r"\bgsw\b|gun ?shot(?: wound)?|\b187\b", _I)),
+        r"\bgsw\b|gun ?shot(?: wound)?|\b187\b|\b923\b|\b707\b|\b708\b", _I)),
     ("stabbing", "a stabbing", 46, True, re.compile(
         r"\bstabb(?:ed|ing)\b|\bslashed\b|knife wound", _I)),
     ("weapon", "a suspect armed with a weapon", 40, True, re.compile(
         r"\barmed\b|\bbrandish(?:ing|ed)?\b|(?:gun|firearm|pistol|rifle|shotgun|"
         r"knife|blade|machete|bat|crowbar)\s+(?:drawn|pulled|out|on him|on her)|"
         r"(?:has|had|got|holding|waving)\s+(?:a\s+)?(?:gun|firearm|pistol|rifle|"
-        r"shotgun|knife|blade|machete)|\bhas a weapon\b|\b417\b", _I)),
+        r"shotgun|knife|blade|machete)|\bhas a weapon\b|\b417\b|\b706\b|\bcode[-\s]*77\b", _I)),
     ("pursuit", "a pursuit", 44, True, re.compile(
         r"\bin pursuit\b|foot pursuit|vehicle pursuit|\bpursuing\b|"
         r"suspect (?:is )?(?:fleeing|running|took off)|\brunner\b|"
@@ -82,34 +83,34 @@ _INCIDENTS: list[tuple[str, str, int, bool, re.Pattern]] = [
         r"\bunconscious\b|\bunresponsive\b|not breathing|\bno pulse\b|\bdoa\b|"
         r"\bbleeding\b|bleeding out|\boverdos(?:e|ing)\b|\b\bod'?ing\b|"
         r"\bseizure\b|\bcpr\b|need(?:s|ing)? (?:an )?(?:ambulance|ems|medic|rescue)|"
-        r"rescue ambulance|\bems\b", _I)),
+        r"rescue ambulance|\bems\b|\b902r\b", _I)),
     ("robbery", "a robbery", 40, True, re.compile(
         r"\brobbery\b|\brobbing\b|\bbeing robbed\b|\bheld up\b|\bhold ?up\b|"
-        r"\bmugging\b|\bcarjack(?:ing|ed)\b|\b211\b", _I)),
+        r"\bmugging\b|\bcarjack(?:ing|ed)\b|\b211\b|\b215\b|\b216\b", _I)),
     ("violence", "a fight in progress", 34, True, re.compile(
         r"\bbrawl(?:ing)?\b|\bfight(?:ing)?\b|\bmelee\b|\briot(?:ing)?\b|"
         r"\bjumped\b|\bassault(?:ing|ed)?\b|\bbatter(?:y|ing)\b|\bbeating\b|"
         r"\battack(?:ing|ed)\b|\baltercation\b|\bscuffle\b|\bdomestic\b|"
-        r"\bstrangl(?:ing|ed)\b|\b415 ?f\b|\b242\b|\b243\b", _I)),
+        r"\bstrangl(?:ing|ed)\b|\b415 ?f\b|\b242\b|\b243\b|\b201\b|\b202\b|\b203\b|\b207\b", _I)),
     ("fire", "a fire", 32, True, re.compile(
         r"\bfire\b|\bsmoke\b|\bburning\b|\bexplosion\b|\bblaze\b|"
         r"need(?:s|ing)? (?:the )?fire department", _I)),
     ("hostage", "a hostage situation", 55, True, re.compile(
-        r"\bhostage\b|\bbarricaded\b|\bkidnapp?(?:ing|ed)\b|\b207\b", _I)),
+        r"\bhostage\b|\bbarricaded\b|\bkidnapp?(?:ing|ed)\b|\b207\b|\b706b\b|\b210\b", _I)),
     ("burglary", "a burglary", 26, False, re.compile(
         r"\bburglary\b|\bburglar\b|break[-\s]?in|breaking (?:in|and entering)|"
-        r"\bb ?and ?e\b|\b459\b", _I)),
+        r"\bb ?and ?e\b|\b459\b|\b302\b", _I)),
     ("collision", "a traffic collision", 24, False, re.compile(
         r"\bcollision\b|\bcrash(?:ed)?\b|\bwreck\b|\btc\b|\bt ?bone[d]?\b|"
         r"hit and run|\brollover\b|\bvehicle (?:on its|flipped)\b|\b390\b", _I)),
     ("vehicle", "a stolen vehicle", 22, False, re.compile(
-        r"stolen (?:vehicle|car|auto)|\bgta\b|\b10851\b|vehicle theft", _I)),
+        r"stolen (?:vehicle|car|auto)|\bgta\b|\b10851\b|\b306\b|vehicle theft", _I)),
     ("impaired", "an impaired driver", 20, False, re.compile(
         r"\bdui\b|\bdrunk driver\b|\bimpaired driver\b|reckless driv(?:er|ing)|"
         r"\bstreet rac(?:e|ing)\b|\b23152\b", _I)),
     ("disturbance", "a disturbance", 18, False, re.compile(
         r"\bdisturbance\b|\bdisorderly\b|\bloud (?:music|party)\b|"
-        r"\bargument\b|\byelling\b|\bscreaming\b|\b415\b", _I)),
+        r"\bargument\b|\byelling\b|\bscreaming\b|\b415\b|\b125g?\b", _I)),
     ("theft", "a theft", 16, False, re.compile(
         r"\btheft\b|\bstealing\b|\bshoplift(?:ing|er)\b|\bpickpocket\b|"
         r"\bvandalism\b|\bgraffiti\b|\btagging\b|\b484\b|\b594\b", _I)),

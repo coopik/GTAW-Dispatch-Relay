@@ -1,5 +1,5 @@
 #define AppName "911 Dispatch Relay"
-#define AppVersion "2.1.0"
+#define AppVersion "2.2.0"
 #define AppPublisher "911 Dispatch Relay"
 #define AppExeName "911 Dispatch Relay.exe"
 

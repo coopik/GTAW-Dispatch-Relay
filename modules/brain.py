@@ -39,21 +39,23 @@ except Exception:
 _WEAPON = re.compile(
     r"\b(gun|guns|firearm|pistol|handgun|revolver|rifle|shotgun|ak|uzi|smg|"
     r"armed|arming|weapon|weapons|knife|knives|blade|machete|switchblade|"
-    r"bat|crowbar|machine ?gun|brandish\w*|draw\w* (?:a|his|her|their) \w*gun)\b",
+    r"bat|crowbar|machine ?gun|brandish\w*|draw\w* (?:a|his|her|their) \w*gun|"
+    r"706b?|code\s*77)\b",
     re.I,
 )
 _VIOLENCE = re.compile(
     r"\b(shot|shots|shoot\w*|shooting|gunshot\w*|gunfire|drive[- ]?by|"
     r"stab\w*|slash\w*|beat\w* up|assault\w*|batter\w*|jump\w* (?:me|him|her)|"
     r"attack\w*|strangl\w*|choke\w*|rape|raping|molest\w*|"
-    r"murder\w*|homicide|kill\w*|killed|dead|dying|body|corpse)\b",
+    r"murder\w*|homicide|kill\w*|killed|dead|dying|body|corpse|"
+    r"201|203|207|923|997|998|999)\b",
     re.I,
 )
 _MEDICAL = re.compile(
     r"\b(bleed\w*|blood|unconscious|not breathing|cannot breathe|can'?t breathe|"
     r"overdose|od'?d|seizure|seizing|heart attack|cardiac|stroke|choking|"
     r"collapsed|passed out|unresponsive|injured|injury|wounded|broken \w+|"
-    r"burn\w*|hurt bad\w*|dying|ambulance|paramedic|ems)\b",
+    r"burn\w*|hurt bad\w*|dying|ambulance|paramedic|ems|902r)\b",
     re.I,
 )
 _IN_PROGRESS = re.compile(
@@ -66,7 +68,7 @@ _IN_PROGRESS = re.compile(
 _PROPERTY = re.compile(
     r"\b(burglar\w*|burglary|break[- ]?in|broke into|robbery|rob\w*|steal\w*|"
     r"stole|stolen|theft|shoplift\w*|carjack\w*|grand theft|gta|vandal\w*|"
-    r"graffiti|tagg\w*|arson|trespass\w*|prowler|suspicious|loiter\w*)\b",
+    r"graffiti|tagg\w*|arson|trespass\w*|prowler|suspicious|loiter\w*|215|306)\b",
     re.I,
 )
 _TRAFFIC = re.compile(
@@ -78,7 +80,7 @@ _TRAFFIC = re.compile(
 _DISTURBANCE = re.compile(
     r"\b(fight\w*|fighting|brawl|riot|disturb\w*|domestic|argu\w*|"
     r"screaming|yelling|threat\w*|harass\w*|stalk\w*|drunk|intoxicat\w*|"
-    r"disorderly|noise|loud music|party|protest)\b",
+    r"disorderly|noise|loud music|party|protest|125g?)\b",
     re.I,
 )
 _FIRE = re.compile(
@@ -116,7 +118,7 @@ _TEST = re.compile(
     r"disregard|dis ?regard|cancel(?:led)? (?:that|the call)|never ?mind|"
     r"my (?:bad|mistake)|wrong number|misdial\w*|butt[- ]?dial\w*|"
     r"pocket[- ]?dial\w*|accident(?:al)?(?:ly)? (?:called|dialed)|"
-    r"prank|joking|just kidding|jk\b|false alarm|code four|code 4)\b",
+    r"prank|joking|just kidding|jk\b|false alarm|code four|code 4(?![an]))\b",
     re.I,
 )
 _INFO_REQUEST = re.compile(
@@ -256,6 +258,8 @@ class Brain:
             "opg",
             "eow",
             "out_status",
+            "responding",
+            "channel_request",
             "mdc",
             "alarm",
         }
@@ -263,10 +267,11 @@ class Brain:
 
     _PRIORITY_HINT = re.compile(
         r"\bback[- ]?up\b|need(?:s|ing)?\s+(?:immediate\s+)?(?:help|assistance)|"
-        r"\bcode\s*3\b|\bexpedite\b|shots fired|officer (?:down|needs)|"
-        r"body on the ground|man down|woman down|person down|unresponsive|"
-        r"not breathing|no pulse|\bdoa\b|\bgsw\b|gunshot|bleeding|stabbed|"
-        r"hostage|overdose|\b998\b|\b999\b|11[- ]?99|"
+        r"\bcode\s*(?:3|77)\b|\bexpedite\b|shots fired|officer (?:down|needs)|"
+        r"deputy (?:down|needs|requires)|body on the ground|man down|woman down|person down|"
+        r"unresponsive|not breathing|no pulse|\bdoa\b|\bgsw\b|gunshot|bleeding|stabbed|"
+        r"hostage|overdose|\b997\b|\b998\b|\b999\b|\b10[- ]?33\b|11[- ]?99|"
+        r"\b706b?\b|\b923\b|\b201\b|\b203\b|\b215\b|"
         r"(?:gun|weapon|knife|blade)\s+(?:drawn|pulled|out)|"
         r"ambulance|\bems\b|fight(?:ing)? in progress|\btaser\b",
         re.I,
@@ -301,15 +306,16 @@ class Brain:
         if not cs:
             return
         ftype = str(flag.get("type") or "")
+        subcode = str(flag.get("subcode") or "").strip()
         status_map = {
-            "code6": "Code 6",
-            "code7": "Code 7",
-            "clear": "Available",
+            "code6": subcode or "Code 6",
+            "code7": subcode or "Code 7",
+            "clear": subcode if subcode in ("Code 14", "Code 4A", "10-8", "10-98") else "Available",
             "eow": "Off Duty",
-            "out_status": f"Out {flag.get('mode', 'to')}",
+            "out_status": subcode if subcode in ("10-15", "10-19") else f"Out {flag.get('mode', 'to')}",
             "panic": "PANIC",
             "cad": "On Duty",
-            "opg": "Busy (OPG)",
+            "opg": "Busy (Tow)",
             "radio": "Active",
         }
         status = status_map.get(ftype)

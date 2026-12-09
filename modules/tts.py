@@ -8,6 +8,13 @@ import threading
 
 import numpy as np
 
+from modules import agency as _agency
+from modules.speech_norm import (
+    build_google_ssml,
+    get_delivery_profile,
+    normalize_for_speech,
+)
+
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech/"
 ELEVENLABS_MODELS_URL = "https://api.elevenlabs.io/v1/models"
 
@@ -129,24 +136,10 @@ _DIGIT_WORDS = {
 _CS_TOKEN_RE = re.compile(r"\b(\d{1,2})([A-Za-z]{2,4})(\d{1,3})\b")
 
 
-def verbalize_numbers(text: str) -> str:
+def verbalize_numbers(text: str, agency_id: str | None = None) -> str:
     if not text:
         return text
-
-    def _cs_repl(m: "re.Match") -> str:
-        d1 = " ".join(_DIGIT_WORDS[d] for d in m.group(1))
-        letters = " ".join(m.group(2).upper())
-        d2 = " ".join(_DIGIT_WORDS[d] for d in m.group(3))
-        return f"{d1} {letters} {d2}"
-
-    def _repl(m: "re.Match") -> str:
-        return " ".join(_DIGIT_WORDS[d] for d in m.group(0))
-
-    out = _CS_TOKEN_RE.sub(_cs_repl, text)
-    out = re.sub(r"(?<=[A-Za-z])(\d+)", r" \1", out)
-    out = re.sub(r"(\d+)(?=[A-Za-z])", r"\1 ", out)
-    out = re.sub(r"\d+", _repl, out)
-    return re.sub(r"\s+", " ", out).strip()
+    return normalize_for_speech(text, urgency="routine", agency_id=agency_id)
 
 
 _SPEAK_STRIP = re.compile(r"[|\\/\[\]{}<>~^_=+*#@]+")
@@ -204,8 +197,9 @@ def resample_to(samples: np.ndarray, sr: int, target_sr: int = OUTPUT_SR):
 def _tighten_pauses(
     samples: np.ndarray,
     sr: int,
-    max_pause_ms: float = 140.0,
-    edge_ms: float = 15.0,
+    max_pause_ms: float = 220.0,
+    edge_ms: float = 25.0,
+    min_trim_ms: float | None = None,
 ) -> np.ndarray:
     if samples is None or len(samples) == 0 or sr <= 0:
         return samples
@@ -219,7 +213,7 @@ def _tighten_pauses(
         return x
     frames = x[: n_blk * blk].reshape(n_blk, blk)
     rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
-    thresh = max(0.004, peak * 0.025)
+    thresh = max(0.0012, peak * 0.006)
     active = rms >= thresh
     if not np.any(active):
         return x
@@ -229,91 +223,114 @@ def _tighten_pauses(
     edge_samp = max(0, int(round(edge_ms * 0.001 * sr)))
     start_s = max(0, first_blk * blk - edge_samp)
     end_s = min(len(x), (last_blk + 1) * blk + edge_samp)
-    x = x[start_s:end_s]
+    x = x[start_s:end_s].copy()
+
+    clip_fade = min(len(x) // 8, max(8, int(round(0.006 * sr))))
+    if clip_fade > 4:
+        in_r = np.linspace(0.0, 1.0, clip_fade, dtype=np.float32)
+        x[:clip_fade] *= in_r
+        x[-clip_fade:] *= in_r[::-1]
 
     n_blk2 = len(x) // blk
     if n_blk2 < 4:
         return x
     rms2 = np.sqrt(np.mean(x[: n_blk2 * blk].reshape(n_blk2, blk) ** 2, axis=1) + 1e-12)
     silent = rms2 < thresh
-    max_sil_blk = max(2, int(round(max_pause_ms / 10.0)))
-    fade_len = min(blk, max(16, int(round(0.008 * sr))))
+    keep_blk = max(2, int(round(max_pause_ms / 10.0)))
+    trigger_ms = float(min_trim_ms) if min_trim_ms is not None else max(max_pause_ms + 90.0, 260.0)
+    trigger_blk = max(keep_blk + 2, int(round(trigger_ms / 10.0)))
+    xfade = max(16, int(round(0.024 * sr)))
+    xf_blk = max(1, (xfade + blk - 1) // blk)
 
-    chunks: list[np.ndarray] = []
+    out_parts: list[np.ndarray] = []
     i = 0
     while i < n_blk2:
         if not silent[i]:
             j = i
             while j < n_blk2 and not silent[j]:
                 j += 1
-            chunks.append(x[i * blk : j * blk])
+            out_parts.append(x[i * blk : j * blk])
             i = j
         else:
             j = i
             while j < n_blk2 and silent[j]:
                 j += 1
             run = j - i
-            if run <= max_sil_blk:
-                chunks.append(x[i * blk : j * blk])
+            if run <= trigger_blk:
+                out_parts.append(x[i * blk : j * blk])
             else:
-                keep_a = max_sil_blk // 2
-                keep_b = max_sil_blk - keep_a
-                seg_a = x[i * blk : (i + keep_a) * blk].copy()
-                seg_b = x[(j - keep_b) * blk : j * blk].copy()
-                if len(seg_a) >= fade_len and len(seg_b) >= fade_len:
-                    ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(fade_len, dtype=np.float32) / fade_len))
-                    seg_a[-fade_len:] *= (1.0 - ramp)
-                    seg_b[:fade_len] *= ramp
-                chunks.append(seg_a)
-                chunks.append(seg_b)
+                eff_keep = min(run - 1, keep_blk + xf_blk)
+                keep_a = max(1, eff_keep // 2)
+                keep_b = max(1, eff_keep - keep_a)
+                seg_a = x[i * blk : (i + keep_a) * blk]
+                seg_b = x[(j - keep_b) * blk : j * blk]
+                ov = min(xfade, len(seg_a), len(seg_b))
+                if ov >= 8:
+                    ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(ov, dtype=np.float32) / ov))
+                    blended = seg_a[-ov:] * (1.0 - ramp) + seg_b[:ov] * ramp
+                    if len(seg_a) > ov:
+                        out_parts.append(seg_a[:-ov])
+                    out_parts.append(blended)
+                    if len(seg_b) > ov:
+                        out_parts.append(seg_b[ov:])
+                else:
+                    out_parts.append(seg_a)
+                    out_parts.append(seg_b)
             i = j
     rem = len(x) - n_blk2 * blk
     if rem > 0:
-        chunks.append(x[n_blk2 * blk :])
-    return np.concatenate(chunks).astype(np.float32) if chunks else x
+        out_parts.append(x[n_blk2 * blk :])
+    return np.concatenate(out_parts).astype(np.float32) if out_parts else x
 
 
 def _wsola_time_stretch(samples: np.ndarray, sr: int, rate: float) -> np.ndarray:
-    if samples is None or len(samples) == 0 or sr <= 0 or abs(rate - 1.0) < 0.015:
+    if samples is None or len(samples) == 0 or sr <= 0 or abs(rate - 1.0) < 0.025:
         return samples.astype(np.float32) if samples is not None else np.zeros(0, dtype=np.float32)
     rate = float(np.clip(rate, 0.80, 1.35))
     x = np.nan_to_num(samples.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
-    win_len = max(256, int(round(0.024 * sr)))
+    win_len = max(256, int(round(0.032 * sr)))
     if win_len % 2 != 0:
         win_len += 1
     syn_hop = win_len // 2
     if len(x) < win_len * 2:
         return x
-    win = np.hanning(win_len).astype(np.float32)
+    win = (0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float32) / win_len)).astype(np.float32)
     ana_hop = max(1, int(round(syn_hop * rate)))
-    tol = max(24, int(round(0.005 * sr)))
+    tol = max(32, int(round(0.010 * sr)))
 
     out_len = max(win_len, int(round(len(x) / rate)) + win_len)
     out = np.zeros(out_len, dtype=np.float32)
     norm = np.zeros(out_len, dtype=np.float32)
 
-    out[:win_len] += x[:win_len] * win
-    norm[:win_len] += win
+    out[:syn_hop] = x[:syn_hop]
+    norm[:syn_hop] = 1.0
+    out[syn_hop:win_len] += x[syn_hop:win_len] * win[syn_hop:]
+    norm[syn_hop:win_len] += win[syn_hop:]
 
     out_pos = syn_hop
     ana_pos = ana_hop
     prev_ana = 0
 
-    while ana_pos + win_len < len(x) and out_pos + win_len <= out_len:
+    while ana_pos + win_len <= len(x) and out_pos + win_len <= out_len:
         nat_start = prev_ana + syn_hop
+        best_pos = ana_pos
         if nat_start + syn_hop <= len(x):
             ref = x[nat_start : nat_start + syn_hop]
-            lo = max(0, ana_pos - tol)
-            hi = min(len(x) - win_len, ana_pos + tol)
-            best_pos = ana_pos
-            if hi > lo:
-                seg = x[lo : hi + syn_hop]
-                if len(seg) >= syn_hop:
-                    corr = np.correlate(seg, ref, mode="valid")
-                    if corr.size > 0:
-                        best_pos = lo + int(np.argmax(corr))
-        else:
-            best_pos = ana_pos
+            ref_e = float(np.dot(ref, ref))
+            if ref_e > 1e-6:
+                lo = max(0, ana_pos - tol)
+                hi = min(len(x) - win_len, ana_pos + tol)
+                if hi > lo:
+                    seg = x[lo : hi + syn_hop]
+                    if len(seg) >= syn_hop:
+                        corr = np.correlate(seg, ref, mode="valid")
+                        seg_sq = seg * seg
+                        csum = np.concatenate(([0.0], np.cumsum(seg_sq, dtype=np.float64)))
+                        cand_e = csum[syn_hop:] - csum[:-syn_hop]
+                        cand_e = np.maximum(cand_e[: len(corr)], 1e-12)
+                        sim = corr / np.sqrt(cand_e * ref_e)
+                        if sim.size > 0:
+                            best_pos = lo + int(np.argmax(sim))
 
         frame = x[best_pos : best_pos + win_len]
         out[out_pos : out_pos + win_len] += frame * win
@@ -325,8 +342,10 @@ def _wsola_time_stretch(samples: np.ndarray, sr: int, rate: float) -> np.ndarray
     used = min(out_len, out_pos + syn_hop)
     out = out[:used]
     norm = norm[:used]
-    mask = norm > 1e-4
-    out[mask] /= norm[mask]
+    interior = min(out_pos, used)
+    if interior > 0:
+        m = norm[:interior] > 1e-4
+        out[:interior][m] /= norm[:interior][m]
     return out.astype(np.float32)
 
 
@@ -455,10 +474,23 @@ class TTSEngine:
 
     _FALLBACK_ORDER = ("edge", "pyttsx3")
 
-    def synthesize(self, text: str, priority: bool = False) -> tuple[np.ndarray, int]:
-        text = clean_for_speech(text)
+    def synthesize(
+        self,
+        text: str,
+        priority: bool = False,
+        urgency: str | None = None,
+        agency_id: str | None = None,
+    ) -> tuple[np.ndarray, int]:
+        eff_urgency = str(urgency or ("priority" if priority else "routine")).strip().lower()
+        if eff_urgency not in ("routine", "elevated", "priority", "emergency"):
+            eff_urgency = "priority" if priority else "routine"
+        aid = _agency.normalize_agency_id(agency_id) if agency_id is not None else _agency.active_agency_id()
+        prof = get_delivery_profile(eff_urgency)
+
         if self.speak_digits:
-            text = verbalize_numbers(text)
+            speech_text = normalize_for_speech(text, urgency=eff_urgency, agency_id=aid)
+        else:
+            speech_text = clean_for_speech(text)
 
         if self.allow_fallback:
             order = [self.provider] + [
@@ -470,13 +502,13 @@ class TTSEngine:
         last_err: Exception | None = None
         for prov in order:
             try:
-                samples, sr = self._synthesize_with(prov, text, priority=priority)
+                samples, sr = self._synthesize_with(prov, speech_text, urgency=eff_urgency)
                 samples, sr = resample_to(samples, sr, self.output_sr)
                 samples = _tighten_pauses(
                     samples,
                     sr,
-                    max_pause_ms=80.0 if priority else 140.0,
-                    edge_ms=12.0 if priority else 16.0,
+                    max_pause_ms=float(prof.get("max_pause_ms", 140.0)),
+                    edge_ms=float(prof.get("edge_ms", 15.0)),
                 )
                 if self.normalize:
                     samples = normalize_loudness(samples)
@@ -507,19 +539,19 @@ class TTSEngine:
         raise RuntimeError(f"All TTS providers failed. Last error: {last_err}")
 
     def _synthesize_with(
-        self, provider: str, text: str, priority: bool = False
+        self, provider: str, text: str, urgency: str = "routine"
     ) -> tuple[np.ndarray, int]:
         if provider == "edge":
-            return self._edge(text, priority=priority)
+            return self._edge(text, urgency=urgency)
         if provider == "pyttsx3":
-            return self._pyttsx3(text, priority=priority)
+            return self._pyttsx3(text, urgency=urgency)
         if provider == "elevenlabs":
-            return self._elevenlabs(text, priority=priority)
+            return self._elevenlabs(text, urgency=urgency)
         if provider == "google":
-            return self._google(text, priority=priority)
-        return self._edge(text, priority=priority)
+            return self._google(text, urgency=urgency)
+        return self._edge(text, urgency=urgency)
 
-    def _edge(self, text: str, priority: bool = False) -> tuple[np.ndarray, int]:
+    def _edge(self, text: str, urgency: str = "routine") -> tuple[np.ndarray, int]:
         import asyncio
 
         import edge_tts
@@ -528,8 +560,9 @@ class TTSEngine:
         voice = c.get("voice", "en-US-AriaNeural")
         base_rate = str(c.get("rate", "+0%"))
         base_pitch = str(c.get("pitch", "+0Hz"))
-        rate = _adjust_edge_rate(base_rate, 16 if priority else 8)
-        pitch = _adjust_edge_pitch(base_pitch, 2 if priority else 0)
+        prof = get_delivery_profile(urgency)
+        rate = _adjust_edge_rate(base_rate, int(prof.get("edge_rate_delta", 4)))
+        pitch = _adjust_edge_pitch(base_pitch, int(prof.get("edge_pitch_delta", 0)))
 
         tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
         tmp.close()
@@ -569,14 +602,15 @@ class TTSEngine:
             except OSError:
                 pass
 
-    def _pyttsx3(self, text: str, priority: bool = False) -> tuple[np.ndarray, int]:
+    def _pyttsx3(self, text: str, urgency: str = "routine") -> tuple[np.ndarray, int]:
         import pyttsx3
 
         c = self.cfg.get("pyttsx3", {}) or {}
         engine = pyttsx3.init()
         base_rate = int(c.get("rate") or 175)
+        prof = get_delivery_profile(urgency)
         try:
-            engine.setProperty("rate", base_rate + (35 if priority else 15))
+            engine.setProperty("rate", base_rate + int(prof.get("pyttsx3_delta", 8)))
         except Exception:
             pass
         want = str(c.get("voice_contains", "zira")).lower()
@@ -601,18 +635,20 @@ class TTSEngine:
                 pass
 
     @staticmethod
-    def _el_voice_settings(model_id: str, c: dict, priority: bool = False) -> dict:
+    def _el_voice_settings(model_id: str, c: dict, priority: bool = False, urgency: str | None = None) -> dict:
+        eff_u = str(urgency or ("priority" if priority else "routine")).strip().lower()
+        prof = get_delivery_profile(eff_u)
         mid = str(model_id or "").lower()
         stab = float(np.clip(float(c.get("stability", 0.55)), 0.0, 1.0))
         sim = float(np.clip(float(c.get("similarity_boost", 0.75)), 0.0, 1.0))
         if mid.startswith("eleven_v4"):
-            eff_stab = min(stab, 0.36) if priority else min(stab, 0.58)
+            eff_stab = min(stab, float(prof.get("el_v4_stab", 0.58)))
             return {
                 "stability": round(eff_stab, 2),
                 "similarity_boost": sim,
             }
         if mid.startswith("eleven_v3"):
-            if priority:
+            if eff_u in ("priority", "emergency"):
                 snapped = 0.0 if stab < 0.75 else 0.5
             else:
                 snapped = 0.0 if stab < 0.25 else (0.5 if stab < 0.75 else 1.0)
@@ -620,9 +656,9 @@ class TTSEngine:
                 "stability": snapped,
                 "similarity_boost": sim,
             }
-        eff_stab = min(stab, 0.45) if priority else min(stab, 0.65)
+        eff_stab = min(stab, float(prof.get("el_v2_stab", 0.65)))
         base_style = float(np.clip(float(c.get("style", 0.0)), 0.0, 1.0))
-        eff_style = max(base_style, 0.25) if priority else base_style
+        eff_style = max(base_style, float(prof.get("el_v2_style", 0.0)))
         settings = {
             "stability": round(eff_stab, 2),
             "similarity_boost": sim,
@@ -630,13 +666,14 @@ class TTSEngine:
             "use_speaker_boost": bool(c.get("use_speaker_boost", True)),
         }
         base_speed = float(c.get("speed") if c.get("speed") is not None else 1.0)
-        eff_speed = base_speed * (1.15 if priority else 1.08)
+        eff_speed = base_speed * float(prof.get("el_v2_speed", 1.04))
         settings["speed"] = round(float(np.clip(eff_speed, 0.7, 1.2)), 2)
         return settings
 
-    def _elevenlabs(self, text: str, priority: bool = False) -> tuple[np.ndarray, int]:
+    def _elevenlabs(self, text: str, urgency: str = "routine") -> tuple[np.ndarray, int]:
         import requests
 
+        prof = get_delivery_profile(urgency)
         c = self.cfg.get("elevenlabs", {}) or {}
         api_key = str(c.get("api_key") or os.getenv("ELEVENLABS_API_KEY", "")).strip()
         if not api_key:
@@ -674,7 +711,7 @@ class TTSEngine:
         def _finish_el(raw_bytes: bytes, used_mid: str) -> tuple[np.ndarray, int]:
             samples, sr = _decode_mp3_bytes(raw_bytes)
             if used_mid.lower().startswith(("eleven_v3", "eleven_v4")):
-                pace = 1.15 if priority else 1.08
+                pace = float(prof.get("wsola_pace", 1.05))
                 samples = _wsola_time_stretch(samples, sr, pace)
             return samples, sr
 
@@ -683,7 +720,7 @@ class TTSEngine:
             payload: dict = {
                 "text": text,
                 "model_id": model_id,
-                "voice_settings": self._el_voice_settings(model_id, c, priority=priority),
+                "voice_settings": self._el_voice_settings(model_id, c, urgency=urgency),
             }
             if seed_int is not None and not model_id.startswith(("eleven_v3", "eleven_v4")):
                 payload["seed"] = seed_int
@@ -743,20 +780,16 @@ class TTSEngine:
         self._gclient = texttospeech.TextToSpeechClient()
         self._gtts = texttospeech
 
-    def _google(self, text: str, priority: bool = False) -> tuple[np.ndarray, int]:
+    def _google(self, text: str, urgency: str = "routine") -> tuple[np.ndarray, int]:
         c = self.cfg.get("google", {}) or {}
-        synth_input = self._gtts.SynthesisInput(text=text)
+        ssml = build_google_ssml(text, urgency=urgency)
+        synth_input = self._gtts.SynthesisInput(ssml=ssml)
         voice = self._gtts.VoiceSelectionParams(
             language_code=c.get("language_code", "en-US"),
             name=c.get("voice_name", "en-US-Neural2-F"),
         )
-        base_rate = float(c.get("speaking_rate", 1.0) or 1.0)
-        eff_rate = float(np.clip(base_rate * (1.16 if priority else 1.08), 0.7, 1.5))
-        base_pitch = float(c.get("pitch", 0.0) or 0.0)
         audio_config = self._gtts.AudioConfig(
             audio_encoding=self._gtts.AudioEncoding.MP3,
-            speaking_rate=eff_rate,
-            pitch=base_pitch + (0.8 if priority else 0.0),
         )
         resp = self._gclient.synthesize_speech(
             input=synth_input, voice=voice, audio_config=audio_config

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
 import os
 import queue
 import re
@@ -13,7 +15,9 @@ from datetime import datetime
 import numpy as np
 import yaml
 
-from modules import app_paths, divisions, geo
+from modules import agency, app_paths, divisions, geo, radio_events
+from modules.dispatch_state import DispatchState
+from modules.speech_norm import normalize_for_speech, urgency_rank
 from modules.hotkeys import HotkeyManager
 from modules.file_watcher import (
     FileWatcher,
@@ -120,6 +124,7 @@ def _load_config_raw(path: str = CONFIG_PATH) -> dict:
 
 def apply_config_defaults(cfg: dict) -> dict:
     cfg = cfg or {}
+    agency.ensure_agency_profiles(cfg)
     try:
         from modules.flagger import (
             DEFAULT_MDC_NAME_PATTERNS,
@@ -131,10 +136,12 @@ def apply_config_defaults(cfg: dict) -> dict:
     if not isinstance(mdc, dict):
         mdc = {}
         cfg["mdc_lookup"] = mdc
+    aid = agency.normalize_agency_id((cfg.get("agency") or {}).get("active", "lspd"))
+    def_names, def_plates = agency.default_mdc_patterns_for(aid)
     if not mdc.get("name_patterns"):
-        mdc["name_patterns"] = list(DEFAULT_MDC_NAME_PATTERNS)
+        mdc["name_patterns"] = list(def_names or DEFAULT_MDC_NAME_PATTERNS)
     if not mdc.get("plate_patterns"):
-        mdc["plate_patterns"] = list(DEFAULT_MDC_PLATE_PATTERNS)
+        mdc["plate_patterns"] = list(def_plates or DEFAULT_MDC_PLATE_PATTERNS)
     return cfg
 
 
@@ -143,6 +150,10 @@ def load_config(path: str = CONFIG_PATH) -> dict:
 
 
 def save_config(cfg: dict, path: str = CONFIG_PATH) -> None:
+    try:
+        agency.save_active_profile(cfg)
+    except Exception:
+        pass
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
 
@@ -207,17 +218,24 @@ class DispatchRelay:
         self.recent: deque = deque(maxlen=int((cfg.get("ui") or {}).get("recent_limit", 20)))
         self._running = threading.Event()
         self._loop_thread: threading.Thread | None = None
+        self._proactive_thread: threading.Thread | None = None
         self._log_cb = None
         self.input_preview: deque = deque(maxlen=40)
+
+        agency.ensure_agency_profiles(cfg)
+        ag_cfg = cfg.get("agency", {}) or {}
+        aid = agency.set_active_agency(ag_cfg.get("active", "lspd"))
 
         _flag_cfg = dict(cfg.get("flagging", {}) or {})
         _own_cs = (cfg.get("location", {}) or {}).get("callsigns", [])
         _flag_cfg["own_callsigns"] = _own_cs
         _flag_cfg["mdc_lookup"] = cfg.get("mdc_lookup", {}) or {}
-        divisions.configure(cfg.get("divisions", {}) or {}, own_callsigns=_own_cs)
+        divisions.configure(cfg.get("divisions", {}) or {}, own_callsigns=_own_cs, agency_id=aid)
         geo.configure(cfg.get("geo", {}) or {})
-        self.flagger = Flagger(_flag_cfg)
+        self.flagger = Flagger(_flag_cfg, agency_id=aid)
         self.brain = Brain(cfg.get("brain", {}) or {})
+        self.dispatch_state = DispatchState(cfg.get("dispatch_ai", {}) or {}, agency_id=aid)
+        self.dispatch_state.seed_own_units(_own_cs)
         self.radiofx = RadioFX(cfg.get("radiofx", {}))
         self.player = AudioPlayer(cfg.get("playback", {}))
         self.llm = LLMProcessor(cfg.get("llm", {}))
@@ -240,7 +258,9 @@ class DispatchRelay:
         self.capture: CaptureEngine | None = None
         self._preview_cache: dict[tuple, tuple[np.ndarray, int]] = {}
 
-        self._synth_q: "queue.Queue" = queue.Queue(maxsize=32)
+        self._synth_seq = 0
+        self._synth_lock = threading.Lock()
+        self._synth_q: "queue.PriorityQueue" = queue.PriorityQueue(maxsize=32)
         self._synth_thread = threading.Thread(target=self._synth_worker, daemon=True)
         self._synth_thread.start()
 
@@ -291,10 +311,35 @@ class DispatchRelay:
         except Exception as e:
             return False, f"Could not send report: {e}"
 
+    def _enqueue_synth(
+        self,
+        text: str,
+        alert_ok: bool = True,
+        priority: bool | None = None,
+        urgency: str = "routine",
+        force_play: bool = False,
+    ) -> bool:
+        rank = urgency_rank(urgency)
+        if rank == 0:
+            try:
+                self.player.preempt_for_emergency()
+            except Exception:
+                pass
+        with self._synth_lock:
+            self._synth_seq += 1
+            seq = self._synth_seq
+        try:
+            self._synth_q.put_nowait((rank, seq, text, alert_ok, priority, urgency, force_play))
+            return True
+        except queue.Full:
+            return False
+
     def _speak_text(self, text: str, summary: str = "", alert: bool = True, force_play: bool = False) -> None:
         if not text or not text.strip():
             return
-        text = spell_plates(strip_ten_codes(text))
+        aid = agency.active_agency_id()
+        cleaned = strip_ten_codes(text) if aid == "lspd" else text
+        text = spell_plates(cleaned)
         self._log(f"DISPATCH: {text}")
         self.recent.appendleft(
             {
@@ -306,9 +351,7 @@ class DispatchRelay:
                 "skipped": False,
             }
         )
-        try:
-            self._synth_q.put_nowait((text, alert, None, force_play))
-        except queue.Full:
+        if not self._enqueue_synth(text, alert_ok=alert, priority=False, urgency="routine", force_play=force_play):
             self._log("Synth queue full -- dropped an MDC response.")
 
     def mdc_login(self) -> tuple[bool, str]:
@@ -485,6 +528,8 @@ class DispatchRelay:
         self._running.set()
         self._loop_thread = threading.Thread(target=self._loop, daemon=True)
         self._loop_thread.start()
+        self._proactive_thread = threading.Thread(target=self._proactive_loop, daemon=True)
+        self._proactive_thread.start()
         if getattr(self.flagger, "callsigns_unset", False):
             if getattr(self.flagger, "require_callsigns", False):
                 self._log("No call signs set (strict mode ON), so 'own'-scoped traffic "
@@ -543,11 +588,50 @@ class DispatchRelay:
             self.mdc.shutdown()
         except Exception:
             pass
+        with self._synth_lock:
+            self._synth_seq += 1
+            seq = self._synth_seq
         try:
-            self._synth_q.put_nowait(None)
+            self._synth_q.put_nowait((99, seq, None, False, False, "routine", False))
         except queue.Full:
             pass
         self.player.stop()
+
+    def _proactive_loop(self) -> None:
+        while self._running.is_set():
+            try:
+                actions = self.dispatch_state.poll_proactive_actions()
+                for act in actions:
+                    if not self._running.is_set():
+                        break
+                    txt = str(act.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    cur_aid = agency.active_agency_id()
+                    if cur_aid == "lssd":
+                        txt = radio_events.enforce_agency_vocabulary(txt, "lssd")
+                    elif cur_aid == "lspd":
+                        txt = strip_ten_codes(txt)
+                    urg = str(act.get("urgency") or "routine")
+                    prio = urg in ("priority", "emergency")
+                    cs = act.get("callsign") or "Unit"
+                    kind = act.get("kind") or "status_check"
+                    self._log(f"PROACTIVE ({kind}) {cs}: {txt}", report=False)
+                    self.recent.appendleft(
+                        {
+                            "time": datetime.now().strftime("%H:%M:%S"),
+                            "raw": f"[{kind.upper()}] {cs}",
+                            "dispatch": txt,
+                            "type": "status_check",
+                            "priority": prio,
+                            "skipped": False,
+                            "division": agency.active_agency().get("short"),
+                        }
+                    )
+                    self._enqueue_synth(txt, alert_ok=prio, priority=prio, urgency=urg, force_play=False)
+            except Exception as e:
+                self._log(f"Proactive loop error: {e}", report=False)
+            time.sleep(5.0)
 
     def _loop(self) -> None:
         watcher = None
@@ -629,7 +713,14 @@ class DispatchRelay:
             return f"[CODE 7] {cs}" + (f" @ {loc}" if loc else "")
         if flag.get("type") == "clear":
             cs = flag.get("callsign") or "unit"
+            if flag.get("start_of_watch") and (flag.get("station") or flag.get("location")):
+                return f"[START WATCH] {cs} from {flag.get('station') or flag.get('location')}"
             return f"[CLEAR] {cs}"
+        if flag.get("type") == "channel_request":
+            tgt = flag.get("target_callsign") or flag.get("callsign") or "unit"
+            req = flag.get("requester_callsign")
+            ch = flag.get("channel") or "tactical"
+            return f"[CHAN REQ] {req} -> {tgt} on {ch}" if req else f"[CHAN REQ] {tgt} -> {ch}"
         if flag.get("type") == "opg":
             cs = flag.get("callsign") or "unit"
             eq = flag.get("equipment") or "unit"
@@ -642,7 +733,15 @@ class DispatchRelay:
             cs = flag.get("callsign") or "unit"
             mode = str(flag.get("mode") or "to").upper()
             loc = flag.get("location") or "unknown"
+            dest = flag.get("destination")
+            if dest:
+                return f"[OUT {mode}] {cs} @ {loc} -> {dest}"
             return f"[OUT {mode}] {cs} @ {loc}"
+        if flag.get("type") == "responding":
+            cs = flag.get("callsign") or "unit"
+            rm = str(flag.get("response_mode") or "routine").upper()
+            where = flag.get("location") or ("last call" if flag.get("refers_to") == "last_call" else "scene")
+            return f"[RESPONDING {rm}] {cs} -> {where}"
         if flag.get("type") == "alarm":
             kind = flag.get("alarm") or "property"
             model = flag.get("model")
@@ -661,7 +760,41 @@ class DispatchRelay:
     def _handle_flag(self, flag: dict, force_play: bool = False) -> None:
         summary = self._summary(flag)
         ftype = flag.get("type", "chat") if isinstance(flag, dict) else "chat"
+        aid = agency.active_agency_id()
+
+        if ftype == "unit_ack":
+            self.dispatch_state.record_unit_event(
+                flag.get("callsign"),
+                "unit_ack",
+                raw_text=flag.get("raw"),
+            )
+            self._log(f"UNIT ACK: {flag.get('callsign')} acknowledged.", report=False)
+            return
+
         self._log(f"FLAGGED: {summary}")
+
+        if ftype in ("code6", "clear", "code7", "eow", "panic", "cad", "out_status", "responding", "channel_request", "radio"):
+            cs_ev = (
+                flag.get("requester_callsign") or flag.get("callsign")
+                if ftype == "channel_request"
+                else flag.get("callsign")
+            )
+            inc_id_arg = None
+            if ftype == "responding" and flag.get("refers_to") == "last_call":
+                res_ctx = self.dispatch_state.resolve_last_incident(cs_ev)
+                flag = dict(flag, incident_context=res_ctx)
+                if res_ctx.get("status") == "matched" and res_ctx.get("incident") is not None:
+                    inc_id_arg = res_ctx["incident"].incident_id
+            self.dispatch_state.record_unit_event(
+                cs_ev,
+                ftype,
+                location=flag.get("location"),
+                code6_variant=flag.get("code6_variant") or "6",
+                subcode=flag.get("subcode") or flag.get("mode"),
+                details=flag.get("details"),
+                raw_text=flag.get("raw") or flag.get("body"),
+                incident_id=inc_id_arg,
+            )
 
         verdict = None
         if getattr(self, "brain", None) is not None:
@@ -709,6 +842,17 @@ class DispatchRelay:
                 if near:
                     flag = dict(flag, nearby_units=near)
 
+        inc = None
+        assignment = None
+        if isinstance(flag, dict):
+            inc, assignment = self.dispatch_state.register_incident(flag, verdict)
+            flag = dict(
+                flag,
+                assignment=assignment,
+                ai_context=self.dispatch_state.build_ai_context(flag, inc, assignment),
+                urgency=inc.urgency,
+            )
+
         try:
             dispatch = self.llm.process(flag)
         except Exception as e:
@@ -735,9 +879,13 @@ class DispatchRelay:
             priority = None
         if priority is None and verdict is not None:
             priority = bool(verdict.priority)
-        dispatch = spell_plates(strip_ten_codes(dispatch))
+        urgency = (flag.get("urgency") if isinstance(flag, dict) else None) or ("priority" if priority else "routine")
+        if priority and urgency == "routine":
+            urgency = "priority"
+        cleaned_disp = strip_ten_codes(dispatch) if aid == "lspd" else radio_events.enforce_agency_vocabulary(dispatch, aid)
+        dispatch = spell_plates(cleaned_disp)
         self._log(
-            f"DISPATCH: {dispatch}  [priority={priority}]"
+            f"DISPATCH: {dispatch}  [urgency={urgency}, priority={priority}]"
             if self.cfg.get("ui", {}).get("debug")
             else f"DISPATCH: {dispatch}"
         )
@@ -750,16 +898,16 @@ class DispatchRelay:
                 "dispatch": dispatch,
                 "type": ftype,
                 "priority": bool(priority),
+                "urgency": urgency,
                 "skipped": False,
                 "is_update": bool(verdict.is_update) if verdict else False,
-                "division": verdict.division if verdict else None,
+                "division": (inc.division_name if inc else None) or (verdict.division if verdict else None),
                 "station_id": verdict.station_id if verdict else None,
                 "rd": rd_code,
+                "assigned_unit": (assignment or {}).get("unit") if isinstance(assignment, dict) else None,
             }
         )
-        try:
-            self._synth_q.put_nowait((dispatch, True, priority, force_play))
-        except queue.Full:
+        if not self._enqueue_synth(dispatch, alert_ok=True, priority=priority, urgency=urgency, force_play=force_play):
             self._log("Synth queue full -- dropped a call.")
 
     def _is_priority(self, text: str, priority=None) -> bool:
@@ -802,21 +950,35 @@ class DispatchRelay:
         playback_cfg: dict | None = None,
         include_alert: bool = True,
         tts_cfg: dict | None = None,
+        urgency: str = "elevated",
     ) -> None:
+        aid = agency.active_agency_id()
         active_tts_cfg = tts_cfg if tts_cfg is not None else (self.cfg.get("tts", {}) or {})
+        if aid == "lssd":
+            sample_text = (
+                "113A, 10-23 for a West County 459 at Paleto Boulevard, Paleto Boulevard. "
+                "R D 1312, Code 3, 10-4 to acknowledge."
+            )
+        else:
+            sample_text = (
+                "2SL42, respond to a 211 armed robbery at Del Perro Freeway, Del Perro Freeway. "
+                "R D 2412, Code 3, confirm copy and respond."
+            )
+        norm_text = normalize_for_speech(sample_text, agency_id=aid, urgency=urgency)
+        norm_sig = hashlib.sha1(norm_text.encode("utf-8", errors="ignore")).hexdigest()[:12]
         prov = str(active_tts_cfg.get("provider", "edge"))
         if prov == "elevenlabs":
             el = active_tts_cfg.get("elevenlabs", {}) or {}
             key_tail = str(el.get("api_key") or "")[-6:]
-            cache_key = (prov, el.get("voice_id", ""), el.get("model_id", "eleven_v4"), key_tail)
+            cache_key = (aid, urgency, norm_sig, prov, el.get("voice_id", ""), el.get("model_id", "eleven_v4"), key_tail)
         elif prov == "google":
             gc = active_tts_cfg.get("google", {}) or {}
-            cache_key = (prov, gc.get("voice_name", ""), gc.get("language_code", "en-US"))
+            cache_key = (aid, urgency, norm_sig, prov, gc.get("voice_name", ""), gc.get("language_code", "en-US"))
         elif prov == "edge":
             ec = active_tts_cfg.get("edge", {}) or {}
-            cache_key = (prov, ec.get("voice", ""), ec.get("rate", "+0%"))
+            cache_key = (aid, urgency, norm_sig, prov, ec.get("voice", ""), ec.get("rate", "+0%"))
         else:
-            cache_key = (prov,)
+            cache_key = (aid, urgency, norm_sig, prov)
 
         cached = self._preview_cache.get(cache_key)
         if cached is None:
@@ -829,12 +991,8 @@ class DispatchRelay:
             except Exception as e:
                 self._log(f"Preview init error: {e}")
                 return
-            sample_text = (
-                "All West Valley units, two Lincoln forty-one is code six at "
-                "Del Perro Freeway, Del Perro Freeway. R D, twenty-four twelve."
-            )
             try:
-                samples, sr = engine.synthesize(sample_text)
+                samples, sr = engine.synthesize(sample_text, urgency=urgency, agency_id=aid)
             except Exception as e:
                 self._log(f"Preview TTS error: {e}")
                 return
@@ -850,7 +1008,7 @@ class DispatchRelay:
         if playback_cfg:
             self.player.update_config(playback_cfg)
         self.player.flush()
-        self.player.enqueue(out, out_sr)
+        self.player.enqueue(out, out_sr, rank=0)
 
     def simulate_line(self, raw_text: str, speak: bool = True) -> list[dict]:
         lines = [ln for ln in str(raw_text or "").splitlines() if ln.strip()]
@@ -863,10 +1021,19 @@ class DispatchRelay:
             self._log(f"Init error: {e}")
             return []
         self._note_input(lines)
-        flags = self.flagger.process(strip_timestamps(lines))
+        stripped = strip_timestamps(lines)
+        flags = self.flagger.process(stripped, simulate=False)
         if not flags:
-            self._log(f"TEST: Nothing flagged for: {lines[0][:90]}")
-            return []
+            reason = getattr(self.flagger, "_last_skip_reason", None)
+            bypassable = bool(getattr(self.flagger, "_last_skip_bypassable", False))
+            if bypassable:
+                flags = self.flagger.process(stripped, simulate=True)
+                if flags:
+                    self._log(f"TEST: Simulating despite live filter ({reason}).")
+            if not flags:
+                suffix = f" ({reason})" if reason else ""
+                self._log(f"TEST: Nothing flagged for: {lines[0][:90]}{suffix}")
+                return []
         for flag in flags:
             if speak:
                 self._handle_flag(flag, force_play=True)
@@ -883,55 +1050,69 @@ class DispatchRelay:
         except Exception as e:
             self._log(f"Init error: {e}")
             return
-        try:
-            self._synth_q.put_nowait((text, True, priority, True))
-        except queue.Full:
+        urg = "priority" if priority else "routine"
+        if not self._enqueue_synth(text, alert_ok=True, priority=priority, urgency=urg, force_play=True):
             self._log("Synth queue full -- could not replay.")
 
     def _synth_worker(self) -> None:
         while True:
             item = self._synth_q.get()
             try:
-                if item is None:
+                if not isinstance(item, tuple) or len(item) < 7:
+                    if item is None:
+                        break
+                    continue
+                rank, _seq, text, alert_ok, priority, urgency, force_play = item
+                if text is None:
                     break
-                priority = None
-                force_play = False
-                if isinstance(item, tuple):
-                    if len(item) >= 4:
-                        text, alert_ok, priority, force_play = item[0], item[1], item[2], bool(item[3])
-                    elif len(item) >= 3:
-                        text, alert_ok, priority = item[0], item[1], item[2]
-                    else:
-                        text, alert_ok = item[0], item[1]
-                else:
-                    text, alert_ok = item, True
                 if self.tts is None:
                     self._ensure_pipeline()
                 is_prio = self._is_priority(text, priority)
-                samples, sr = self.tts.synthesize(text, priority=is_prio)
+                eff_urg = urgency or ("priority" if is_prio else "routine")
+                samples, sr = self.tts.synthesize(
+                    text,
+                    priority=is_prio,
+                    urgency=eff_urg,
+                    agency_id=agency.active_agency_id(),
+                )
                 samples, sr = self.radiofx.apply(samples, sr)
                 if alert_ok and self._should_alert(text, priority):
                     samples = self.alert.prepend(samples, sr)
                 if not force_play and not self._running.is_set():
                     continue
-                if not self.player.enqueue(samples, sr):
+                if not self.player.enqueue(samples, sr, rank=rank):
                     self._log("Playback queue full -- dropped a call.")
             except Exception as e:
                 self._log(f"TTS/FX error: {e}")
             finally:
                 self._synth_q.task_done()
 
+    def switch_agency(self, agency_id: str) -> str:
+        new_aid = agency.load_agency_profile(self.cfg, agency_id)
+        try:
+            save_config(self.cfg, self.config_path)
+        except Exception:
+            pass
+        self.apply_config()
+        self._log(f"Switched active agency template to {agency.get_agency(new_aid)['name']} ({new_aid.upper()}).")
+        return new_aid
+
     def apply_config(self) -> None:
+        ag_cfg = self.cfg.get("agency", {}) or {}
+        aid = agency.set_active_agency(ag_cfg.get("active", "lspd"))
+        agency.save_active_profile(self.cfg)
         _flag_cfg = dict(self.cfg.get("flagging", {}) or {})
         _own_cs = (self.cfg.get("location", {}) or {}).get("callsigns", [])
         _flag_cfg["own_callsigns"] = _own_cs
         _flag_cfg["mdc_lookup"] = self.cfg.get("mdc_lookup", {}) or {}
-        divisions.configure(self.cfg.get("divisions", {}) or {}, own_callsigns=_own_cs)
+        divisions.configure(self.cfg.get("divisions", {}) or {}, own_callsigns=_own_cs, agency_id=aid)
         geo.configure(self.cfg.get("geo", {}) or {})
-        self.flagger = Flagger(_flag_cfg)
+        self.flagger = Flagger(_flag_cfg, agency_id=aid)
         prev_units = dict(getattr(self.brain, "units", {}) or {})
         self.brain = Brain(self.cfg.get("brain", {}) or {})
         self.brain.units.update(prev_units)
+        self.dispatch_state.configure(self.cfg.get("dispatch_ai", {}) or {}, agency_id=aid)
+        self.dispatch_state.seed_own_units(_own_cs)
         self.radiofx = RadioFX(self.cfg.get("radiofx", {}))
         self.player.update_config(self.cfg.get("playback", {}))
         self.llm = LLMProcessor(self.cfg.get("llm", {}))

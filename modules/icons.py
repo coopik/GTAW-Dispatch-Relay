@@ -438,24 +438,48 @@ def get_ctk_image(name, size=18, color="#334155", dark_color=None):
     return image
 
 
-def get_app_logo(size=48, mono: bool = False):
+def clear_cache() -> None:
+    _cache.clear()
+
+
+def get_app_logo(size=48, mono: bool = False, agency_id: str | None = None):
     if not _PIL or ctk is None:
         return None
-    key = ("__app_logo__", size, bool(mono))
+    aid = None
+    if not mono or agency_id is not None:
+        try:
+            from modules import agency as _ag
+            aid = _ag.normalize_agency_id(agency_id) if agency_id is not None else _ag.active_agency_id()
+        except Exception:
+            aid = None
+    key = ("__app_logo__", size, bool(mono), aid or "mono")
     if key in _cache:
         return _cache[key]
     image = None
+    candidates: list[str] = []
+    if aid is not None:
+        try:
+            from modules import agency as _ag
+            candidates.append(_ag.agency_logo_path(aid))
+        except Exception:
+            pass
     names = ("app_logo_mono.png", "app.ico")
     try:
         from modules import app_paths
-        candidates = [app_paths.resource_path("assets", n) for n in names]
+        candidates.extend(app_paths.resource_path("assets", n) for n in names)
     except Exception:
         base = os.path.dirname(_HERE)
-        candidates = [os.path.join(base, "assets", n) for n in names]
+        candidates.extend(os.path.join(base, "assets", n) for n in names)
     for path in candidates:
         if os.path.exists(path):
             try:
                 pil = Image.open(path).convert("RGBA")
+                iw, ih = pil.size
+                if iw != ih and iw > 0 and ih > 0:
+                    side = max(iw, ih)
+                    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                    canvas.paste(pil, ((side - iw) // 2, (side - ih) // 2), pil)
+                    pil = canvas
                 image = ctk.CTkImage(light_image=pil, dark_image=pil, size=(size, size))
                 break
             except Exception:

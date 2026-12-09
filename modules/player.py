@@ -32,7 +32,9 @@ class AudioPlayer:
         self.device = cfg.get("device")
         self.volume = float(cfg.get("volume", 1.0))
         self.max_queue = int(cfg.get("max_queue", 12))
-        self._q: "queue.Queue" = queue.Queue(maxsize=self.max_queue)
+        self._q: "queue.PriorityQueue" = queue.PriorityQueue(maxsize=self.max_queue)
+        self._seq = 0
+        self._seq_lock = threading.Lock()
         self._stop = threading.Event()
         self._playing = threading.Event()
         self._thread = threading.Thread(target=self._worker, daemon=True)
@@ -52,12 +54,35 @@ class AudioPlayer:
     def is_playing(self) -> bool:
         return self._playing.is_set()
 
-    def enqueue(self, samples: np.ndarray, sr: int) -> bool:
+    def enqueue(self, samples: np.ndarray, sr: int, rank: int = 3) -> bool:
         try:
-            self._q.put_nowait((samples, sr))
+            with self._seq_lock:
+                self._seq += 1
+                seq = self._seq
+            self._q.put_nowait((int(rank), seq, samples, sr))
             return True
         except queue.Full:
             return False
+
+    def preempt_for_emergency(self) -> int:
+        kept = []
+        dropped = 0
+        try:
+            while True:
+                item = self._q.get_nowait()
+                self._q.task_done()
+                if item[0] <= 1:
+                    kept.append(item)
+                else:
+                    dropped += 1
+        except queue.Empty:
+            pass
+        for item in kept:
+            try:
+                self._q.put_nowait(item)
+            except queue.Full:
+                break
+        return dropped
 
     def pending(self) -> int:
         return self._q.qsize()
@@ -78,12 +103,21 @@ class AudioPlayer:
     def _worker(self) -> None:
         while not self._stop.is_set():
             try:
-                samples, sr = self._q.get(timeout=0.25)
+                _rank, _seq, samples, sr = self._q.get(timeout=0.25)
             except queue.Empty:
                 continue
             try:
                 self._playing.set()
-                data = np.clip(samples * self.volume, -1.0, 1.0)
+                data = np.ascontiguousarray(
+                    np.clip(samples * self.volume, -1.0, 1.0),
+                    dtype=np.float32,
+                )
+                if sr > 0 and len(data) > 64:
+                    fade = min(len(data) // 8, max(8, int(round(0.004 * sr))))
+                    if fade > 2:
+                        r = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                        data[:fade] *= r
+                        data[-fade:] *= r[::-1]
                 if sr > 0:
                     data = np.concatenate(
                         [data, np.zeros(int(sr * 0.35), dtype=data.dtype)]
