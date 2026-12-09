@@ -1,5 +1,5 @@
 agency:
-  active: lspd
+  active: lssd
   divisions_by_agency:
     lspd:
       enabled: true
@@ -1251,7 +1251,7 @@ llm:
     4-digit RD, and ''routine'' or ''Code 3''. NEVER mention a caller''s or deputy''s
     personal name.'
 tts:
-  provider: edge
+  provider: elevenlabs
   speak_digits: true
   allow_fallback: true
   normalize_audio: true
@@ -1265,7 +1265,7 @@ tts:
     voice_contains: zira
   elevenlabs:
     api_key: ''
-    voice_id: y9lzuyVPpLENhDV3Ls3Z
+    voice_id: ''
     model_id: eleven_v4_turbo
     stability: 0.55
     similarity_boost: 0.75
@@ -1299,7 +1299,8 @@ alert:
   volume: 0.9
   gap_ms: 150
 location:
-  callsigns: []
+  callsigns:
+  - 25T15
 hotkeys:
   enabled: true
   start: ''
